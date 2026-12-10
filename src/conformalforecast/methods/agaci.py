@@ -44,10 +44,8 @@ def _expert_bounds(
     point: NDArray[np.floating],
     thresholds: NDArray[np.floating],
     degenerate: NDArray[np.bool_],
-    clip_lower: float,
-    clip_upper: float,
 ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
-    """Per-expert ``(lower, upper)``, clipped into ``[clip_lower, clip_upper]``.
+    """Per-expert unclipped ``(lower, upper)``: each expert's own ACI interval.
 
     ``point`` broadcasts against ``thresholds`` and ``degenerate``. Where
     ``degenerate`` is set -- an expert asking for the empty set
@@ -56,14 +54,34 @@ def _expert_bounds(
     instead would give ``lower > upper``, which after clipping becomes
     ``[clip_upper, clip_lower]``: a finite but inverted pair that pulls the
     aggregate away from the forecast and earns a pinball loss set by the clip
-    width rather than by the expert. Both bounds are clipped on both sides so an
-    infinite-set expert (``+sentinel`` threshold) lands on the band edges.
+    width rather than by the expert. An infinite-set expert (``+sentinel``
+    threshold) gets the sentinel bounds; :func:`_clip_bounds` brings them into
+    the band before aggregation.
+
+    Each expert's misses are counted against these bounds, so every expert is
+    an exact ACI recursion whatever the clip (Zaffran et al. 2022,
+    Algorithm 1: experts are ACI, and only the bounds handed to the
+    aggregation rule are thresholded).
     """
     lower = point - thresholds
     upper = point + thresholds
     point_b = np.broadcast_to(point, lower.shape)
     lower = np.where(degenerate, point_b, lower)
     upper = np.where(degenerate, point_b, upper)
+    return lower, upper
+
+
+def _clip_bounds(
+    lower: NDArray[np.floating],
+    upper: NDArray[np.floating],
+    clip_lower: float,
+    clip_upper: float,
+) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
+    """Clip both bounds into ``[clip_lower, clip_upper]`` for aggregation.
+
+    Both bounds are clipped on both sides so an infinite-set expert lands on
+    the band edges.
+    """
     return np.clip(lower, clip_lower, clip_upper), np.clip(upper, clip_lower, clip_upper)
 
 
@@ -134,9 +152,13 @@ class AggregatedAdaptiveConformalInference(ConformalMethod["AgACIForecaster"]):
     weight -- an empty-set expert in particular when the target ``alpha`` is
     large, since a point interval at the forecast is then a good lower and upper
     quantile. The emitted interval is always finite and never has
-    ``lower > upper``. The clip is the price: when it binds, the long-run
-    coverage guarantee of the underlying experts no longer holds exactly.
-    ``alpha_t_per_expert_`` shows which experts are saturated.
+    ``lower > upper``. The clip applies only to what the aggregators see and
+    emit: each expert's misses are counted against its own unclipped interval,
+    so an infinite-set expert never misses and every expert's ``alpha_t`` is an
+    exact ACI recursion whatever the clip (Zaffran et al. 2022, Algorithm 1).
+    The clip is the price: when it binds, the emitted interval is narrower than
+    the experts' own and no longer inherits their long-run coverage guarantee
+    exactly. ``alpha_t_per_expert_`` shows which experts are saturated.
     """
 
     REQUIRED_CAPABILITIES: ClassVar[tuple[type, ...]] = ()
@@ -337,13 +359,12 @@ class AggregatedAdaptiveConformalInference(ConformalMethod["AgACIForecaster"]):
             # An empty-set expert, and a cell's first valid step, get a point
             # interval at the forecast.
             empty = _aci_saturation(alpha_t) < 0  # (K, n_series, horizon)
-            lower, upper = _expert_bounds(
+            raw_lower, raw_upper = _expert_bounds(
                 point_t[None, :, :],
                 thresholds,
                 empty | first_valid[None, :, :],
-                clip_lower,
-                clip_upper,
             )
+            lower, upper = _clip_bounds(raw_lower, raw_upper, clip_lower, clip_upper)
 
             losses_lower = _pinball_loss(truth_t[None, :, :], lower, beta_lower)
             losses_upper = _pinball_loss(truth_t[None, :, :], upper, beta_upper)
@@ -352,7 +373,9 @@ class AggregatedAdaptiveConformalInference(ConformalMethod["AgACIForecaster"]):
             aggregator_lower.update(np.where(keep, losses_lower, 0.0))
             aggregator_upper.update(np.where(keep, losses_upper, 0.0))
 
-            missed = (truth_t[None, :, :] < lower) | (truth_t[None, :, :] > upper)
+            # Misses are the expert's own, against its unclipped interval: an
+            # infinite-set expert covers a truth outside the clip band.
+            missed = (truth_t[None, :, :] < raw_lower) | (truth_t[None, :, :] > raw_upper)
             # The empty set misses whatever the truth, even on a tie with the
             # point the interval is emitted at.
             missed = (missed | empty).astype(dtype)
@@ -415,22 +438,25 @@ class AgACIForecaster(ConformalForecaster):
     n_observations_: int
     scores_: NDArray[np.floating]
 
+    def _unclipped_expert_bounds(
+        self,
+        point_squeezed: NDArray[np.floating],
+        scores: NDArray[np.floating],
+    ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
+        """Each expert's own ACI ``(lower, upper)``, both shape ``(K, n_series, horizon)``."""
+        levels = _aci_levels(self.alpha_t_per_expert_)
+        # Cast to the point dtype, as the pre-allocated array used to do.
+        thresholds = masked_quantile(scores, levels).astype(point_squeezed.dtype, copy=False)
+        return _expert_bounds(point_squeezed[None, :, :], thresholds, self._empty_experts())
+
     def _per_expert_bounds(
         self,
         point_squeezed: NDArray[np.floating],
         scores: NDArray[np.floating],
     ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
-        """Return ``(lower, upper)`` per expert, both shape ``(K, n_series, horizon)``."""
-        levels = _aci_levels(self.alpha_t_per_expert_)
-        # Cast to the point dtype, as the pre-allocated array used to do.
-        thresholds = masked_quantile(scores, levels).astype(point_squeezed.dtype, copy=False)
-        return _expert_bounds(
-            point_squeezed[None, :, :],
-            thresholds,
-            self._empty_experts(),
-            self.interval_clip_lower_,
-            self.interval_clip_upper_,
-        )
+        """Clipped ``(lower, upper)`` per expert, both shape ``(K, n_series, horizon)``."""
+        lower, upper = self._unclipped_expert_bounds(point_squeezed, scores)
+        return _clip_bounds(lower, upper, self.interval_clip_lower_, self.interval_clip_upper_)
 
     def _empty_experts(self) -> NDArray[np.bool_]:
         """Experts asking for the empty set (``alpha_t >= 1``), shape (K, n_series, horizon)."""
@@ -474,10 +500,12 @@ class AgACIForecaster(ConformalForecaster):
         # (K, n_series, horizon) in one batched gather over the expert axis.
         thresholds = masked_quantile(self.scores_, levels).astype(dtype, copy=False)
         # (K, n_series, n_samples, horizon)
-        lower, upper = _expert_bounds(
-            preds[None, :, :, :],
-            thresholds[:, :, None, :],
-            self._empty_experts()[:, :, None, :],
+        lower, upper = _clip_bounds(
+            *_expert_bounds(
+                preds[None, :, :, :],
+                thresholds[:, :, None, :],
+                self._empty_experts()[:, :, None, :],
+            ),
             self.interval_clip_lower_,
             self.interval_clip_upper_,
         )
@@ -529,13 +557,17 @@ class AgACIForecaster(ConformalForecaster):
         point_sq = p[:, 0, :]
         truth_sq = t[:, 0, :]
         empty = self._empty_experts()  # read before alpha_t moves
-        lower, upper = self._per_expert_bounds(point_sq, self.scores_)
+        raw_lower, raw_upper = self._unclipped_expert_bounds(point_sq, self.scores_)
+        lower, upper = _clip_bounds(
+            raw_lower, raw_upper, self.interval_clip_lower_, self.interval_clip_upper_
+        )
         beta_lower = method.alpha / 2.0
         beta_upper = 1.0 - method.alpha / 2.0
         self.aggregator_lower_.update(_pinball_loss(truth_sq[None, :, :], lower, beta_lower))
         self.aggregator_upper_.update(_pinball_loss(truth_sq[None, :, :], upper, beta_upper))
 
-        missed = (truth_sq[None, :, :] < lower) | (truth_sq[None, :, :] > upper)
+        # Against the unclipped interval, as in fit: each expert stays an ACI run.
+        missed = (truth_sq[None, :, :] < raw_lower) | (truth_sq[None, :, :] > raw_upper)
         missed = (missed | empty).astype(dtype)  # the empty set always misses
         gammas_arr = np.asarray(method.gammas, dtype=dtype).reshape(method.n_experts, 1, 1)
         self.alpha_t_per_expert_ = self.alpha_t_per_expert_ + gammas_arr * (method.alpha - missed)
