@@ -1314,9 +1314,13 @@ expert is weighted by its pinball loss, not excluded, so it can carry real
 weight -- an empty-set expert in particular when the target ``alpha`` is
 large, since a point interval at the forecast is then a good lower and upper
 quantile. The emitted interval is always finite and never has
-``lower > upper``. The clip is the price: when it binds, the long-run
-coverage guarantee of the underlying experts no longer holds exactly.
-``alpha_t_per_expert_`` shows which experts are saturated.
+``lower > upper``. The clip applies only to what the aggregators see and
+emit: each expert's misses are counted against its own unclipped interval,
+so an infinite-set expert never misses and every expert's ``alpha_t`` is an
+exact ACI recursion whatever the clip (Zaffran et al. 2022, Algorithm 1).
+The clip is the price: when it binds, the emitted interval is narrower than
+the experts' own and no longer inherits their long-run coverage guarantee
+exactly. ``alpha_t_per_expert_`` shows which experts are saturated.
 
 #### `AggregatedAdaptiveConformalInference.fit`
 
