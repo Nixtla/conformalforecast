@@ -220,6 +220,21 @@ class TestSaturatedExperts:
         step = (f.alpha_t_per_expert_ - before)[:, 0, 0]
         np.testing.assert_allclose(step, [0.01 * 0.1, 0.05 * (0.1 - 1.0)])
 
+    def test_update_does_not_charge_an_infinite_set_expert_for_a_truth_outside_the_clip(self):
+        # alpha_t <= 0 asks for the whole line, which covers any truth. Its
+        # emitted bounds are clipped to the band, but the miss is the expert's
+        # own ACI miss, counted against the unclipped threshold.
+        preds, truths = _make_data(1, 60, 1)
+        f = AggregatedAdaptiveConformalInference(
+            alpha=0.1, gammas=(0.01, 0.05), interval_clip_lower=-3.0, interval_clip_upper=3.0
+        ).fit(preds, truths)
+        f.alpha_t_per_expert_ = np.array([[[0.1]], [[-0.02]]])
+        before = f.alpha_t_per_expert_.copy()
+        f.update(np.zeros((1, 1, 1)), np.full((1, 1, 1), 50.0))
+        step = (f.alpha_t_per_expert_ - before)[:, 0, 0]
+        # The finite expert misses; the infinite-set expert does not.
+        np.testing.assert_allclose(step, [0.01 * (0.1 - 1.0), 0.05 * 0.1])
+
 
 class TestCoverage:
     def test_empirical_coverage_matches_alpha(self):
@@ -248,6 +263,27 @@ class TestSingleExpertReducesToACI:
         np.testing.assert_allclose(fa.alpha_t_per_expert_[0], fb.alpha_t_, rtol=1e-12)
         new = _make_data(3, 5, 4, seed=9)[0]
         np.testing.assert_allclose(fa.interval(new), fb.interval(new), rtol=1e-10, atol=1e-10)
+
+    def test_single_expert_alpha_t_matches_aci_when_the_clip_binds(self):
+        # Each expert is an ACI recursion (Zaffran et al. 2022, Algorithm 1);
+        # the clip only bounds what enters the aggregation. Heavy-tailed truths
+        # drive alpha_t below 0 and then land outside the band, which must not
+        # count as a miss of the whole-line set.
+        rng = np.random.default_rng(1)
+        truths = rng.standard_t(df=2, size=(2, 400, 3))
+        preds = np.zeros_like(truths)
+        agaci = AggregatedAdaptiveConformalInference(
+            alpha=0.1, gammas=(0.05,), interval_clip_lower=-3.0, interval_clip_upper=3.0
+        )
+        aci = AdaptiveConformalInference(alpha=0.1, gamma=0.05)
+        fa = agaci.fit(preds[:, :300], truths[:, :300])
+        fb = aci.fit(preds[:, :300], truths[:, :300])
+        np.testing.assert_allclose(fa.alpha_t_per_expert_[0], fb.alpha_t_, atol=1e-12)
+        for t in range(300, 400):
+            step_p, step_y = preds[:, t : t + 1], truths[:, t : t + 1]
+            fa.update(step_p, step_y)
+            fb.update(step_p, step_y)
+        np.testing.assert_allclose(fa.alpha_t_per_expert_[0], fb.alpha_t_, atol=1e-12)
 
 
 class TestAggregatorWeights:

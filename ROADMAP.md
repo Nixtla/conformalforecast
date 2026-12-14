@@ -203,13 +203,6 @@ where a limit is deliberate rather than accidental, it says so.
   zero-forecast count data produces such ties routinely. Emitting NaN would
   not fix it — the diagnostics exclude NaN cells rather than scoring them as
   misses — so a real fix needs the saturation flags in the coverage functions.
-- **AgACI's infinite-set experts can miss.** An expert at `alpha_t <= 0` asks
-  for the whole line, but its bounds are clipped to the band before its own
-  miss is counted, so a truth outside `[interval_clip_lower_,
-  interval_clip_upper_]` registers a miss and drives that `alpha_t` further
-  down. Plain ACI counts misses against the unclipped threshold and never
-  does this. Counting each expert's misses against its unclipped threshold,
-  as ACI's `update` does, would make every expert an exact ACI recursion again.
 - **`weighted_quantile_per_test_point` materializes an
   `(n_series, n_windows, n_samples, horizon)` boolean array.** At 100 series,
   500 calibration windows, 500 test samples and horizon 24 that is roughly
