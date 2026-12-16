@@ -411,6 +411,25 @@ def test_precomputed_weights_are_used():
     np.testing.assert_allclose(m.score_quantile_, ref.score_quantile_)
 
 
+def test_interval_is_unbounded_when_the_calibration_mass_cannot_reach_the_target():
+    """Tibshirani et al. (2019): with calibration weights summing to W = 5 against
+    a unit test weight, (1 - alpha)(W + 1)/W = 1.08 > 1, so the weighted
+    quantile is +inf -- the whole real line, emitted as the saturation sentinel,
+    not the largest calibration score."""
+    rng = np.random.default_rng(7)
+    p = rng.normal(size=(1, 100, 1))
+    t = p + rng.normal(size=(1, 100, 1))
+    f = WeightedSplit(alpha=0.1).fit(p, t)
+    f = f.adapt(weighting=PrecomputedWeights(weights=np.full((1, 100, 1), 0.05)))
+    iv = f.interval(np.zeros((1, 3, 1)))
+    assert (iv[..., 0] <= -1e299).all()
+    assert (iv[..., 1] >= 1e299).all()
+    # The same weights scaled up reach the target and stay finite.
+    g = f.adapt(weighting=PrecomputedWeights(weights=np.full((1, 100, 1), 1.0)))
+    assert np.isfinite(g.interval(np.zeros((1, 3, 1)))).all()
+    assert (np.abs(g.interval(np.zeros((1, 3, 1)))) < 1e3).all()
+
+
 @pytest.mark.parametrize("n_series", [1, 5])
 @pytest.mark.parametrize("horizon", [1, 12])
 def test_shapes(n_series, horizon):

@@ -51,6 +51,14 @@ class NonexchangeableConformalPrediction(ConformalMethod["NexCPForecaster"]):
         deterministic by construction.
     score : ScoreFunction or None, default None
         Defaults to :class:`AbsoluteResidual`.
+
+    Notes
+    -----
+    The test point carries weight 1, like the newest window, and its mass sits
+    at ``+inf`` (Barber et al. 2023). When the decayed calibration weights sum
+    to less than ``(1 - alpha) / alpha`` they cannot carry ``1 - alpha`` of
+    the mass on their own, and the interval is the whole real line, emitted as
+    the saturation sentinel bounds (about ``[-1e300, 1e300]`` for ``float64``).
     """
 
     REQUIRED_CAPABILITIES: ClassVar[tuple[type, ...]] = ()

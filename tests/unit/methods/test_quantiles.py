@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from conformalforecast._quantiles import (
+    _saturation_value,
     conformal_quantile,
     weighted_conformal_quantile,
     weighted_quantile_from_weights,
@@ -600,6 +601,8 @@ def _reference_per_test_point(
     Returns
     -------
     float
+        ``+inf`` when the calibration mass never reaches ``1 - alpha``: the
+        test point's own weight sits on a point mass at ``+inf``.
     """
     valid = ~np.isnan(scores)
     s = scores[valid]
@@ -610,8 +613,9 @@ def _reference_per_test_point(
     normalizer = w.sum() + test_weight
     cum = np.cumsum(w) / normalizer
     reached = cum >= (1.0 - alpha)
-    idx = int(np.argmax(reached)) if reached.any() else len(s) - 1
-    return float(s[idx])
+    if not reached.any():
+        return float("inf")
+    return float(s[int(np.argmax(reached))])
 
 
 def test_per_test_point_matches_per_cell_reference_on_a_ragged_panel():
@@ -641,6 +645,40 @@ def test_per_test_point_matches_per_cell_reference_on_a_ragged_panel():
     )
     assert got.shape == (n_series, n_samples, horizon)
     np.testing.assert_array_equal(got, expected)
+
+
+def test_per_test_point_is_unbounded_when_the_test_weight_outweighs_the_calibration_mass():
+    """Tibshirani et al. (2019): once w(x_test) / (W + w(x_test)) > alpha the
+    weighted quantile is +inf, not the largest calibration score."""
+    rng = np.random.default_rng(3)
+    n_series, n_windows, horizon = 2, 40, 3
+    scores = rng.normal(size=(n_series, n_windows, horizon))
+    scores[1, :5, :] = np.nan  # ragged
+    weights = rng.uniform(0.1, 3.0, size=(n_series, n_windows, horizon))
+    test_weights = np.broadcast_to(
+        np.array([0.5, 2.0, 5.0, 20.0, 200.0])[None, :, None], (n_series, 5, horizon)
+    ).copy()
+    alpha = 0.1
+
+    got = weighted_quantile_per_test_point(scores, alpha, weights, test_weights)
+    expected = np.array(
+        [
+            [
+                [
+                    _reference_per_test_point(
+                        scores[a, :, c], weights[a, :, c], test_weights[a, b, c], alpha
+                    )
+                    for c in range(horizon)
+                ]
+                for b in range(test_weights.shape[1])
+            ]
+            for a in range(n_series)
+        ]
+    )
+    unbounded = np.isinf(expected)
+    assert unbounded.any() and not unbounded.all()
+    np.testing.assert_array_equal(got[~unbounded], expected[~unbounded])
+    np.testing.assert_array_equal(got[unbounded], _saturation_value(np.dtype(np.float64)))
 
 
 def test_per_test_point_with_unit_test_weight_matches_from_weights():
@@ -732,7 +770,7 @@ class TestFloatNoiseInAlpha:
         scores = np.random.default_rng(0).normal(size=(1, 5, 2))
         np.testing.assert_array_equal(quantile(scores, self.ALPHA), scores.max(axis=1))
 
-    @pytest.mark.parametrize("weight", [1.0, 0.1])
+    @pytest.mark.parametrize("weight", [1.0, 1.1])
     @pytest.mark.parametrize(
         "weighted",
         [
@@ -746,8 +784,10 @@ class TestFloatNoiseInAlpha:
     def test_flat_weights_reach_the_exact_floor(
         self, weighted: Callable[[np.ndarray, float, float], np.ndarray], weight: float
     ) -> None:
-        # Five flat weights of 0.1 give an effective sample size (Σw)² / Σw² of
+        # Five flat weights of 1.1 give an effective sample size (Σw)² / Σw² of
         # 4.999999999999999, not 5: the noise sits on the ESS side of the check.
+        # (Flat weights below 0.8 would let from_weights' unit test weight
+        # outweigh the calibration mass, and the quantile is then unbounded.)
         scores = np.random.default_rng(0).normal(size=(1, 5, 2))
         np.testing.assert_array_equal(weighted(scores, self.ALPHA, weight), scores.max(axis=1))
 
@@ -782,15 +822,34 @@ class TestFloatNoiseInAlpha:
     @pytest.mark.parametrize(
         ("rho", "n", "alpha"), [(0.9, 250, 1 / 18), (0.95, 600, 0.03), (0.99, 2500, 0.008)]
     )
-    def test_saturated_target_keeps_the_largest_score(
-        self, rho: float, n: int, alpha: float
-    ) -> None:
-        # (1 - alpha)(W + 1)/W >= 1 clips the target to 1: the answer is the
-        # largest valid score, even an old one whose weight is below the tolerance.
+    def test_target_above_one_is_unbounded(self, rho: float, n: int, alpha: float) -> None:
+        # (1 - alpha)(W + 1)/W > 1: the calibration mass cannot reach 1 - alpha
+        # on its own, so the quantile is the point mass at +inf (Tibshirani et
+        # al. 2019), returned as the saturation sentinel -- not the largest score.
         scores = np.random.default_rng(5).normal(size=(1, n, 1))
         scores[0, 0, 0] = 100.0  # oldest window
         weights = (rho ** np.arange(n - 1, -1, -1.0))[None, :, None]
-        assert weighted_conformal_quantile(scores, alpha, rho=rho)[0, 0] == 100.0
-        assert weighted_quantile_from_weights(scores, alpha, weights)[0, 0] == 100.0
+        sentinel = _saturation_value(np.dtype(np.float64))
+        assert weighted_conformal_quantile(scores, alpha, rho=rho)[0, 0] == sentinel
+        assert weighted_quantile_from_weights(scores, alpha, weights)[0, 0] == sentinel
         per_point = weighted_quantile_per_test_point(scores, alpha, weights, np.ones((1, 1, 1)))
-        assert per_point[0, 0, 0] == 100.0
+        assert per_point[0, 0, 0] == sentinel
+
+    @pytest.mark.parametrize(
+        "weighted",
+        [
+            lambda s, a, c: weighted_quantile_from_weights(s, a, np.full_like(s, c)),
+            lambda s, a, c: weighted_quantile_per_test_point(
+                s, a, np.full_like(s, c), np.ones((1, 1, s.shape[2]))
+            )[:, 0, :],
+        ],
+        ids=["from_weights", "per_test_point"],
+    )
+    def test_target_of_exactly_one_keeps_the_largest_score(
+        self, weighted: Callable[[np.ndarray, float, float], np.ndarray]
+    ) -> None:
+        # Twenty flat weights of 0.45 against a unit test weight: W = 9 and
+        # (1 - alpha)(W + 1)/W = 1, so the calibration mass just reaches the
+        # target at the largest score and the quantile stays finite.
+        scores = np.random.default_rng(6).normal(size=(1, 20, 2))
+        np.testing.assert_array_equal(weighted(scores, 0.1, 0.45), scores.max(axis=1))

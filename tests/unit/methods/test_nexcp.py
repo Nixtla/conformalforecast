@@ -130,6 +130,20 @@ class TestRecencyWeighting:
         assert f.n_observations_ == 130
         assert not np.allclose(before, f.score_quantile_)
 
+    def test_short_memory_gives_the_whole_line(self):
+        # rho = 0.85: the weights sum to ~6.7 < (1 - alpha) / alpha = 9 while the
+        # effective sample size ~12.3 clears ceil(1 / alpha) = 10. The unit test
+        # weight at +inf then holds more than alpha of the mass (Barber et al.
+        # 2023), so the interval is unbounded rather than the largest score.
+        preds, truths = _make_data(2, 200, 3)
+        f = NonexchangeableConformalPrediction(alpha=0.1, rho=0.85).fit(preds, truths)
+        iv = f.interval(preds[:, :4])
+        assert (iv[..., 0] <= -1e299).all()
+        assert (iv[..., 1] >= 1e299).all()
+        # A longer memory brings the mass back in reach: finite again.
+        g = NonexchangeableConformalPrediction(alpha=0.1, rho=0.9).fit(preds, truths)
+        assert (np.abs(g.interval(preds[:, :4])) < 1e3).all()
+
     def test_deep_copy_snapshot_is_independent_of_later_updates(self):
         preds, truths = _make_data(2, 120, 3)
         f = NonexchangeableConformalPrediction(alpha=0.1, rho=0.9).fit(preds, truths)
