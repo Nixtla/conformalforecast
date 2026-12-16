@@ -53,7 +53,8 @@ src/conformalforecast/
 ├── panel.py             # Long <-> panel conversion, CV assembly, level/quantile helpers
 ├── capabilities.py      # Capability mixins (SupportsRefit, SupportsQuantiles, ...)
 ├── methods/             # base.py (ConformalMethod, ConformalForecaster) and the CP
-│                        #   methods (Split, CQR, WeightedSplit, ACI, AgACI, NexCP, SPCI)
+│                        #   methods (Split, CQR, WeightedSplit, ACI, AgACI, NexCP, SPCI,
+│                        #   EnbPI)
 ├── adapters/            # Forecaster adapters (Callable, StatsForecast, MLForecast,
 │                        #   NeuralForecast)
 ├── nonconformity/       # Score functions (AbsoluteResidual, SignedResidual, QuantileScore)
@@ -248,8 +249,9 @@ Do not add a new top-level dependency without opening an issue first.
     names the right series.
 - The adapter-surface tests include **capability errors**: a method with
   `REQUIRED_CAPABILITIES` raises `UnsupportedCapability` from `calibrate` /
-  `calibrate_cv` when given an inadequate adapter. Today only CQR declares one
-  (`SupportsQuantiles`); `SupportsBootstrap` is implemented by no adapter.
+  `calibrate_cv` when given an inadequate adapter. Today CQR declares
+  `SupportsQuantiles` and EnbPI `SupportsBootstrap`, which only
+  `CallableAdapter(bootstrap_fn=...)` provides.
 - Use `numpy.random.default_rng(seed)` everywhere. Never `np.random.seed`.
 - Unit tests use `CallableAdapter` so they run without optional dependencies;
   shared quantile-capable test adapters live in `tests/helpers.py`.

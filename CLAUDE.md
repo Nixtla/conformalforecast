@@ -34,6 +34,7 @@ under that pressure — identical runtime state *and* behaviour.
 | `AggregatedAdaptiveConformalInference` | `AgACIForecaster` |
 | `NonexchangeableConformalPrediction` | `NexCPForecaster` |
 | `SequentialPredictiveConformalInference` | `SPCIForecaster` |
+| `EnsembleBatchPredictionIntervals` | `EnbPIForecaster` |
 
 **On the method** (`ConformalMethod`):
 
@@ -110,7 +111,10 @@ and `_quantiles.py` as well. The forecaster enters only through `calibrate` /
 its `predictions` argument is the `(n_series, n_windows, horizon, 2)` quantile
 cube and its fitted `interval` takes `(n_series, n_samples, horizon, 2)`. The
 method declares this with `CONSUMES_QUANTILES = True`; there is no wider
-signature, no Protocol and no `cast`.
+signature, no Protocol and no `cast`. EnbPI consumes a bootstrap ensemble the
+same way: `(n_series, n_windows | n_samples, horizon, n_bootstraps)`, NaN for a
+member that trained on the window, declared with `CONSUMES_ENSEMBLE = True`
+(a 3-D array is a one-member ensemble).
 
 ### The score is config; the forecaster is bound at calibration
 
@@ -189,7 +193,7 @@ and calling `super().update()` from it is infinite recursion.
 ## Repo layout
 
 - `src/conformalforecast/methods/base.py` — the `ConformalMethod` and `ConformalForecaster` contracts (READ FIRST)
-- `src/conformalforecast/methods/` — one file per method, each holding the method and its fitted class: `split.py`, `cqr.py`, `aci.py`, `agaci.py`, `nexcp.py`, `spci.py`, `weighted_split.py`
+- `src/conformalforecast/methods/` — one file per method, each holding the method and its fitted class: `split.py`, `cqr.py`, `aci.py`, `agaci.py`, `nexcp.py`, `spci.py`, `enbpi.py`, `weighted_split.py`
 - `src/conformalforecast/methods/fixed_offset.py` — `FixedOffsetForecaster`, the fitted class shared by Split and CQR
 - `src/conformalforecast/methods/transfer.py` — `SupportsTransfer` (fitted side; the `adapt` entry point) plus the per-series scale estimators `compute_series_scales` and `scales_from_truths`
 - `src/conformalforecast/base.py` — array type aliases, `as_forecast`, `ForecasterAdapter`, `ScoreFunction`, result types, exceptions
@@ -274,10 +278,12 @@ and calling `super().update()` from it is infinite recursion.
   `SupportsCrossValidation`, `SupportsCrossValidationQuantiles`.
 - Adapters inherit only the mixins they implement.
 - Methods declare requirements via the class attribute
-  `REQUIRED_CAPABILITIES: ClassVar[tuple[type, ...]]`. Only
-  `ConformalizedQuantileRegression` declares one — `(SupportsQuantiles,)`; the
-  other six are `()`.
-- `SupportsBootstrap` is currently implemented by no adapter.
+  `REQUIRED_CAPABILITIES: ClassVar[tuple[type, ...]]`.
+  `ConformalizedQuantileRegression` declares `(SupportsQuantiles,)` and
+  `EnsembleBatchPredictionIntervals` `(SupportsBootstrap,)`; the other six are
+  `()`.
+- `SupportsBootstrap` is implemented by `CallableAdapter`, whose `supports()`
+  reports it only when a `bootstrap_fn` is given; no Nixtla adapter implements it.
 - `ConformalMethod._check_capabilities(forecaster)` — the **first statement** of
   both `calibrate` and `calibrate_cv`, i.e. where the forecaster is bound —
   checks each requirement through `ForecasterAdapter.supports(capability) -> bool`,
@@ -307,6 +313,7 @@ and calling `super().update()` from it is infinite recursion.
    when the object came from a bare `fit` and has no `forecaster_`.
 3. The three declarations live on the method class: whether `fit`'s
    `predictions` are a quantile cube via `CONSUMES_QUANTILES` (`True` for CQR
+   only), or an ensemble cube via `CONSUMES_ENSEMBLE` (`True` for EnbPI
    only); adapter needs via `REQUIRED_CAPABILITIES`, checked where the
    forecaster is bound (both `calibrate` entry points); and score compatibility
    via `SCORE_TYPE`, checked at **construction** by a base `model_validator`
@@ -330,7 +337,9 @@ and calling `super().update()` from it is infinite recursion.
    `weighted_conformal_quantile`, which tests the weighted *effective* sample
    size `(Σw)² / Σw²` rather than a raw count; ACI and AgACI inline the same
    `ceil(1/alpha)` count check because `masked_quantile` does not validate; SPCI
-   requires `max(window_size + 1, ceil(1/alpha))` residuals; `WeightedSplit`
+   requires `max(window_size + 1, ceil(1/alpha))` residuals; EnbPI gets the
+   check free from `conformal_quantile`, counting only windows with a
+   leave-one-out forecast; `WeightedSplit`
    gets the weighted effective sample size from
    `weighted_quantile_from_weights`, which also rejects a cell whose weights sum
    to zero; and asymmetric `SplitConformal` takes one one-sided quantile per
@@ -339,7 +348,8 @@ and calling `super().update()` from it is infinite recursion.
    Never add a second check on a path that already has one.
 7. Every quantile comes from `_quantiles.py`, never from `np.quantile`. Split
    and CQR take the exact `k = min(ceil((1 - alpha)(n + 1)), n)` order
-   statistic via `conformal_quantile`. The adaptive methods need a quantile at a
+   statistic via `conformal_quantile`, and so does EnbPI over its sliding
+   residual window. The adaptive methods need a quantile at a
    *time-varying, per-cell* level, where that order statistic is not defined, so
    ACI and AgACI use `masked_quantile` (the version-stable linear quantile of
    item 8) and NexCP `weighted_conformal_quantile` (recency-weighted selection).
@@ -386,12 +396,15 @@ and all three **return a new fitted object**:
 
 - `calibrate(forecaster, histories=None, truths=None, *, X=None)` —
   explicit arrays, any adapter, loops via `predict_batch` (or
-  `predict_quantiles` when the method `CONSUMES_QUANTILES`). Both arrays
+  `predict_quantiles` when the method `CONSUMES_QUANTILES`, or
+  `bootstrap_predict` when it `CONSUMES_ENSEMBLE`). Both arrays
   default to `None`; omitting either raises `ValueError`.
 - `calibrate_cv(forecaster, n_windows, *, step_size=1, refit=False,
   aligned=False, X=None)` — delegates to `forecaster.cross_validate`,
   automatically switching to `cross_validate_quantiles` when the method
-  `CONSUMES_QUANTILES`. `refit` is `bool | int`.
+  `CONSUMES_QUANTILES`. A method that `CONSUMES_ENSEMBLE` raises
+  `UnsupportedCapability` here: no CV path produces a bootstrap ensemble.
+  `refit` is `bool | int`.
 - `fitted.recalibrate(target_histories, target_truths, *, X=None)` —
   `self.method_.calibrate(self.forecaster_, ...)` pointed at a target-domain
   panel. It takes **no forecaster and no score**: the forecaster is the one
@@ -577,7 +590,7 @@ Following sklearn's convention, now expressed as pydantic fields:
   `fit` never sets them. Examples: `score_quantile_`, `n_calibration_samples_`,
   `alpha_t_`, `forecaster_`, `score_fn_`, `method_`, `calibration_`. A method
   class has **no** fitted state at all — no trailing-underscore fields.
-- **Class metadata** (`REQUIRED_CAPABILITIES`, `CONSUMES_QUANTILES`,
+- **Class metadata** (`REQUIRED_CAPABILITIES`, `CONSUMES_QUANTILES`, `CONSUMES_ENSEMBLE`,
   `SCORE_TYPE`, `IS_ONLINE`) is `ClassVar` on the method, which keeps it out of
   the schema and out of the constructor while staying readable on the class
   with no instance in hand (`compat/mlforecast_shim.py` reads
@@ -642,6 +655,7 @@ Following sklearn's convention, now expressed as pydantic fields:
   values: `"score_quantile"` (Split, CQR, NexCP), `"gamma"`/`"alpha_t"`/`"saturation"` (ACI),
   `"gammas"`/`"alpha_t_per_expert"` (AgACI), `"rho"` (NexCP),
   `"window_size"`/`"beta_grid_size"`/`"refit_every"` (SPCI),
+  `"score_quantile"`/`"n_bootstraps"`/`"aggregation"`/`"batch_size"` (EnbPI),
   `"score_quantile"`/`"pooling"` (WeightedSplit), `"scale_ratio"`/`"weight_summary"`
   (after `adapt`), and the `"path"` marker: `"loop"`, `"cross_validation"`, `"recalibrate"` or `"adapt"`. It is
   a snapshot taken at fit: `predict()`/`interval()`/`update()` read the fitted
@@ -696,7 +710,7 @@ Following sklearn's convention, now expressed as pydantic fields:
 - Don't add a top-level dependency without approval.
 - Don't import a Nixtla library eagerly in `adapters/__init__.py`.
 - Don't replace numpy operations with pandas inside hot loops.
-- Don't declare `REQUIRED_CAPABILITIES`, `CONSUMES_QUANTILES`, `SCORE_TYPE` or
+- Don't declare `REQUIRED_CAPABILITIES`, `CONSUMES_QUANTILES`, `CONSUMES_ENSEMBLE`, `SCORE_TYPE` or
   `IS_ONLINE` without `ClassVar` — undeclared, they become pydantic fields and leak into
   `model_json_schema()` and the constructor.
 - Don't declare fitted state on a method class — it belongs on the fitted

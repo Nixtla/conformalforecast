@@ -43,6 +43,8 @@ def test_array_surface_import_surface() -> None:
         AgACIForecaster,
         AggregatedAdaptiveConformalInference,
         ConformalizedQuantileRegression,
+        EnbPIForecaster,
+        EnsembleBatchPredictionIntervals,
         FixedOffsetForecaster,
         NexCPForecaster,
         NonexchangeableConformalPrediction,
@@ -61,6 +63,7 @@ def test_array_surface_import_surface() -> None:
         (NonexchangeableConformalPrediction, NexCPForecaster),
         (SequentialPredictiveConformalInference, SPCIForecaster),
         (WeightedSplit, WeightedSplitForecaster),
+        (EnsembleBatchPredictionIntervals, EnbPIForecaster),
     )
     for method_cls, fitted_cls in pairs:
         assert hasattr(method_cls, "fit")
@@ -78,6 +81,7 @@ def test_fitted_classes_are_importable_from_the_root() -> None:
         "AgACIForecaster",
         "NexCPForecaster",
         "SPCIForecaster",
+        "EnbPIForecaster",
         "ScoreField",
     ):
         assert name in conformalforecast.__all__

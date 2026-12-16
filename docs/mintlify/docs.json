@@ -68,7 +68,8 @@
               "docs/methods/aci.html",
               "docs/methods/agaci.html",
               "docs/methods/nexcp.html",
-              "docs/methods/spci.html"
+              "docs/methods/spci.html",
+              "docs/methods/enbpi.html"
             ]
           }
         ]

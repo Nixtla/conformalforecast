@@ -146,3 +146,20 @@ description: Each conformal method is a declarative config whose fit returns a f
         - X_
         - n_observations_
         - steps_since_refit_
+
+::: conformalforecast.methods.EnsembleBatchPredictionIntervals
+    options:
+      members:
+        - fit
+        - _default_score
+
+::: conformalforecast.methods.EnbPIForecaster
+    options:
+      members:
+        - interval
+        - update
+        - score_quantile_
+        - scores_
+        - pending_scores_
+        - out_of_bag_
+        - n_observations_

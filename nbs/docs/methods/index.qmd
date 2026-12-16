@@ -1,10 +1,10 @@
 ---
 title: "Methods"
-description: "The seven conformal methods, grouped by whether they learn from their own mistakes, and how to pick one."
+description: "The eight conformal methods, grouped by whether they learn from their own mistakes, and how to pick one."
 ---
 
 A **method** is one class holding the calibration math and the orchestration
-around it: it takes forecasts and truths, and returns an interval. Seven ship
+around it: it takes forecasts and truths, and returns an interval. Eight ship
 with `conformalforecast`, and they divide cleanly in two.
 
 **Offline methods** calibrate once on a block of past errors and then apply a
@@ -18,7 +18,7 @@ response. They exist because time series break exchangeability routinely:
 regimes shift, variance drifts, a model that was well-calibrated last quarter is
 not this one.
 
-## The seven
+## The eight
 
 | Method | Group | Handles | Needs |
 |---|---|---|---|
@@ -29,6 +29,7 @@ not this one.
 | [`AggregatedAdaptiveConformalInference`](./agaci.html) | online | shift, without having to pick `gamma` | nothing — it runs a panel of `gamma`s |
 | [`NonexchangeableConformalPrediction`](./nexcp.html) | online | shift, by down-weighting stale residuals | a decay `rho` |
 | [`SequentialPredictiveConformalInference`](./spci.html) | online | *conditional* coverage — width that varies per step | the `spci` extra (quantile-forest) |
+| [`EnsembleBatchPredictionIntervals`](./enbpi.html) | online | no data held out of training; a residual window that slides without refitting | a **bootstrap ensemble** (`SupportsBootstrap`) |
 
 Each method is configuration, and calibrating it returns a fitted object. The
 pages below drive the **forecaster surface** —
@@ -73,6 +74,10 @@ Work down this list and stop at the first line that describes your problem.
    interval is too wide in calm periods and too narrow in volatile ones. That is
    a conditional-coverage problem. Use [SPCI](./spci.html), which fits a quantile
    regressor on the residual history and lets the width move with it.
+6. **You train an ensemble anyway and cannot spare data for calibration.** Use
+   [EnbPI](./enbpi.html): each training point is scored against the bootstrap
+   members that never saw it, so nothing is held out, and the residual window
+   slides online without refitting.
 
 Two of those choices have an **asymmetric** mode, which is a setting rather than
 a different method, so it does not get its own line above. Reach for it when the
