@@ -138,7 +138,8 @@ class TestRecencyWeighting:
         with pytest.warns(UserWarning, match="unbounded"):
             assert NonexchangeableConformalPrediction.model_validate(m.model_dump()) == m
         preds, truths = _make_data(2, 200, 3)
-        with pytest.warns(UserWarning, match="unbounded"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             f = m.fit(preds, truths)
         iv = f.interval(preds[:, :4])
         assert (iv[..., 0] <= -1e299).all()

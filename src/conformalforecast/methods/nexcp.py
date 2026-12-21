@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import warnings
-from typing import ClassVar, Self
+from typing import ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationInfo, field_validator
 
 from .._quantiles import weighted_conformal_quantile
 from ..base import (
@@ -82,21 +82,25 @@ class NonexchangeableConformalPrediction(ConformalMethod["NexCPForecaster"]):
         ),
     )
 
-    @model_validator(mode="after")
-    def _warn_on_unreachable_rho(self) -> Self:
+    @field_validator("rho")
+    @classmethod
+    def _warn_on_unreachable_rho(cls, value: float, info: ValidationInfo) -> float:
         # The calibration weight sum stays below 1 / (1 - rho) at any length and the
         # test weight is 1, so 1 / (1 - rho) <= (1 - alpha) / alpha is unbounded.
-        if self.rho < 1.0 and 1.0 / (1.0 - self.rho) <= (1.0 - self.alpha) / self.alpha:
-            min_rho = (1.0 - 2.0 * self.alpha) / (1.0 - self.alpha)
+        alpha = info.data.get("alpha")
+        if alpha is None:
+            return value
+        if value < 1.0 and 1.0 / (1.0 - value) <= (1.0 - alpha) / alpha:
+            min_rho = (1.0 - 2.0 * alpha) / (1.0 - alpha)
             warnings.warn(
-                f"rho={self.rho} is too small for alpha={self.alpha}: every interval "
+                f"rho={value} is too small for alpha={alpha}: every interval "
                 "will be unbounded whatever the calibration length. The smallest rho "
                 f"that can give a finite interval is (1 - 2*alpha) / (1 - alpha) = "
                 f"{min_rho:.4g}.",
                 UserWarning,
                 stacklevel=2,
             )
-        return self
+        return value
 
     def _default_score(self) -> ScoreFunction:
         return AbsoluteResidual()
