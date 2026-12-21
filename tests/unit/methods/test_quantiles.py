@@ -619,13 +619,14 @@ def _reference_per_test_point(
 
 
 def test_per_test_point_matches_per_cell_reference_on_a_ragged_panel():
-    """The centrepiece math, checked against a loop-written Tibshirani reference."""
+    """The centrepiece math, incl. unbounded cells, against a loop-written Tibshirani reference."""
     rng = np.random.default_rng(0)
     n_series, n_windows, horizon, n_samples = 3, 40, 4, 5
     scores = rng.normal(size=(n_series, n_windows, horizon))
     scores[0, :6, :] = np.nan  # ragged: series 0 starts late
     weights = rng.uniform(0.1, 3.0, size=(n_series, n_windows, horizon))
     test_weights = rng.uniform(0.1, 3.0, size=(n_series, n_samples, horizon))
+    test_weights[:, -1, :] = 200.0  # outweighs the calibration mass: unbounded cells
     alpha = 0.1
 
     got = weighted_quantile_per_test_point(scores, alpha, weights, test_weights)
@@ -644,41 +645,9 @@ def test_per_test_point_matches_per_cell_reference_on_a_ragged_panel():
         ]
     )
     assert got.shape == (n_series, n_samples, horizon)
+    assert np.isinf(expected).any() and not np.isinf(expected).all()
+    expected = np.where(np.isinf(expected), _saturation_value(np.dtype(np.float64)), expected)
     np.testing.assert_array_equal(got, expected)
-
-
-def test_per_test_point_is_unbounded_when_the_test_weight_outweighs_the_calibration_mass():
-    """Tibshirani et al. (2019): once w(x_test) / (W + w(x_test)) > alpha the
-    weighted quantile is +inf, not the largest calibration score."""
-    rng = np.random.default_rng(3)
-    n_series, n_windows, horizon = 2, 40, 3
-    scores = rng.normal(size=(n_series, n_windows, horizon))
-    scores[1, :5, :] = np.nan  # ragged
-    weights = rng.uniform(0.1, 3.0, size=(n_series, n_windows, horizon))
-    test_weights = np.broadcast_to(
-        np.array([0.5, 2.0, 5.0, 20.0, 200.0])[None, :, None], (n_series, 5, horizon)
-    ).copy()
-    alpha = 0.1
-
-    got = weighted_quantile_per_test_point(scores, alpha, weights, test_weights)
-    expected = np.array(
-        [
-            [
-                [
-                    _reference_per_test_point(
-                        scores[a, :, c], weights[a, :, c], test_weights[a, b, c], alpha
-                    )
-                    for c in range(horizon)
-                ]
-                for b in range(test_weights.shape[1])
-            ]
-            for a in range(n_series)
-        ]
-    )
-    unbounded = np.isinf(expected)
-    assert unbounded.any() and not unbounded.all()
-    np.testing.assert_array_equal(got[~unbounded], expected[~unbounded])
-    np.testing.assert_array_equal(got[unbounded], _saturation_value(np.dtype(np.float64)))
 
 
 def test_per_test_point_with_unit_test_weight_matches_from_weights():
