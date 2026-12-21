@@ -189,7 +189,12 @@ class PrecomputedWeights(WeightFunction):
     Parameters
     ----------
     weights : NDArray, shape (n_series, n_windows, horizon)
-        Non-negative, finite weights aligned with the calibration scores.
+        Non-negative, finite weights aligned with the calibration scores. They
+        are density ratios on the scale where each test point's weight is 1
+        (a mean near 1 under the target distribution), not probabilities. The
+        interval is unbounded in a cell whenever the calibration weights there
+        sum to less than ``(1 - alpha) / alpha`` (9 at ``alpha = 0.1``), so
+        weights normalized to sum to 1 give an unbounded interval everywhere.
 
     Raises
     ------
