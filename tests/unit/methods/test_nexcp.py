@@ -4,6 +4,8 @@ determinism, recency weighting, NaN masking.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -136,13 +138,29 @@ class TestRecencyWeighting:
         # weight at +inf then holds more than alpha of the mass (Barber et al.
         # 2023), so the interval is unbounded rather than the largest score.
         preds, truths = _make_data(2, 200, 3)
-        f = NonexchangeableConformalPrediction(alpha=0.1, rho=0.85).fit(preds, truths)
+        with pytest.warns(UserWarning, match="unbounded"):
+            m = NonexchangeableConformalPrediction(alpha=0.1, rho=0.85)
+        f = m.fit(preds, truths)
         iv = f.interval(preds[:, :4])
         assert (iv[..., 0] <= -1e299).all()
         assert (iv[..., 1] >= 1e299).all()
         # A longer memory brings the mass back in reach: finite again.
         g = NonexchangeableConformalPrediction(alpha=0.1, rho=0.9).fit(preds, truths)
         assert (np.abs(g.interval(preds[:, :4])) < 1e3).all()
+
+    def test_unreachable_rho_warns_and_round_trips(self):
+        with pytest.warns(UserWarning, match="unbounded"):
+            m = NonexchangeableConformalPrediction(alpha=0.1, rho=0.85)
+        with pytest.warns(UserWarning, match="unbounded"):
+            assert NonexchangeableConformalPrediction.model_validate(m.model_dump()) == m
+
+    @pytest.mark.parametrize(
+        ("alpha", "rho"), [(0.1, 0.9), (0.1, 0.99), (0.1, 1.0), (0.5, 0.1), (0.6, 0.05)]
+    )
+    def test_reachable_rho_does_not_warn(self, alpha, rho):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            NonexchangeableConformalPrediction(alpha=alpha, rho=rho)
 
     def test_deep_copy_snapshot_is_independent_of_later_updates(self):
         preds, truths = _make_data(2, 120, 3)

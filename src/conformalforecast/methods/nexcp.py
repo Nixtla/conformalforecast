@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+import warnings
+from typing import ClassVar, Self
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .._quantiles import weighted_conformal_quantile
 from ..base import (
@@ -75,9 +76,27 @@ class NonexchangeableConformalPrediction(ConformalMethod["NexCPForecaster"]):
             "conformal exactly; a smaller value weights recent windows more "
             "heavily, which is what makes the method valid under distribution "
             "shift (non-exchangeable data) at the cost of a noisier quantile "
-            "estimate from fewer effective samples."
+            "estimate from fewer effective samples. For any finite interval "
+            "rho must exceed (1 - 2 alpha) / (1 - alpha) (about 0.889 at "
+            "alpha = 0.1)."
         ),
     )
+
+    @model_validator(mode="after")
+    def _warn_on_unreachable_rho(self) -> Self:
+        # The calibration weight sum stays below 1 / (1 - rho) at any length and the
+        # test weight is 1, so 1 / (1 - rho) <= (1 - alpha) / alpha is unbounded.
+        if self.rho < 1.0 and 1.0 / (1.0 - self.rho) <= (1.0 - self.alpha) / self.alpha:
+            min_rho = (1.0 - 2.0 * self.alpha) / (1.0 - self.alpha)
+            warnings.warn(
+                f"rho={self.rho} is too small for alpha={self.alpha}: every interval "
+                "will be unbounded whatever the calibration length. The smallest rho "
+                f"that can give a finite interval is (1 - 2*alpha) / (1 - alpha) = "
+                f"{min_rho:.4g}.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return self
 
     def _default_score(self) -> ScoreFunction:
         return AbsoluteResidual()
