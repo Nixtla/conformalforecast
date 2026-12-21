@@ -153,6 +153,16 @@ class WeightedSplit(ConformalMethod["WeightedSplitForecaster"]):
     subclass) -- anything else is a ``pydantic.ValidationError`` at
     construction.
 
+    **Unbounded intervals.** Following Tibshirani et al., the test point's own
+    weight is a point mass at ``+inf``. When it is large against the
+    calibration weights -- ``w(x_test) / (sum(w) + w(x_test)) > alpha`` -- the
+    calibration scores cannot carry ``1 - alpha`` of the mass on their own and
+    the prediction set is the whole real line. It is emitted as the saturation
+    sentinel bounds (about ``[-1e300, 1e300]`` for ``float64``), as for
+    :class:`~conformalforecast.methods.aci.AdaptiveConformalInference`, rather
+    than truncated at the largest calibration score, which would quietly lose
+    coverage exactly where the shift is strongest.
+
     References
     ----------
     Tibshirani, R. J., Barber, R. F., Candes, E. J., & Ramdas, A. (2019).

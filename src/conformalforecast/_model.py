@@ -20,9 +20,42 @@ holds fitted state, so it round-trips whether or not it has been used to fit
 
 from __future__ import annotations
 
+import os
+import sys
+import warnings
+from types import FrameType
+
 import narwhals as nw
 import numpy as np
+import pydantic
+import pydantic_core
 from pydantic import BaseModel, ConfigDict
+
+_PYDANTIC_DIRS = tuple(
+    os.path.dirname(m.__file__) + os.sep for m in (pydantic, pydantic_core) if m.__file__
+)
+
+
+def warn_from_validator(message: str) -> None:
+    """Emit a ``UserWarning`` from a field validator, attributed to the user's line.
+
+    A validator runs a few pydantic frames below the constructor or
+    ``model_validate`` call that triggered it, and that depth varies by entry point
+    and pydantic version, so a fixed ``stacklevel`` points into pydantic. This walks
+    past those frames to the first one outside pydantic.
+
+    Parameters
+    ----------
+    message : str
+        The warning text.
+    """
+    frame: FrameType | None = sys._getframe(2)  # 0 is this helper, 1 the validator
+    level = 3
+    while frame is not None and frame.f_code.co_filename.startswith(_PYDANTIC_DIRS):
+        frame = frame.f_back
+        level += 1
+    warnings.warn(message, UserWarning, stacklevel=level)
+
 
 # Values that are never a frame, so they skip the narwhals conversion.
 _SCALARS = (type(None), bool, int, float, complex, str, bytes)

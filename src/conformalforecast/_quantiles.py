@@ -402,9 +402,13 @@ def weighted_quantile_from_weights(
 
     For each cell, over the valid (non-NaN) scores with their supplied
     non-negative weights: ``W = sum(w)``,
-    ``target = clip((1 - alpha) * (W + 1) / W, 0, 1)``, and the returned value
-    is the smallest observed score whose normalized cumulative weight reaches
-    ``target`` (exact weighted order statistic).
+    ``target = (1 - alpha) * (W + 1) / W``, and the returned value is the
+    smallest observed score whose normalized cumulative weight reaches
+    ``target`` (exact weighted order statistic). When ``target > 1`` the
+    calibration mass alone cannot reach ``1 - alpha``: the remaining mass is
+    the unit test weight at ``+inf``, so the quantile is unbounded and the
+    saturation sentinel (``1e300`` for ``float64``) is returned instead of the
+    largest score.
 
     Weights, ``W`` and the cumulative-weight comparison are computed in
     ``float64`` regardless of the score dtype; only the returned order
@@ -465,7 +469,11 @@ def weighted_quantile_from_weights(
     big_w = w.sum(axis=1)
     with np.errstate(divide="ignore", invalid="ignore"):
         ess = np.where(nonempty, big_w * big_w / (w * w).sum(axis=1), 0.0)
-        target = np.clip(np.where(nonempty, (1.0 - alpha) * (big_w + 1.0) / big_w, 0.0), 0.0, 1.0)
+        raw_target = np.where(nonempty, (1.0 - alpha) * (big_w + 1.0) / big_w, 0.0)
+    target = np.clip(raw_target, 0.0, 1.0)
+    # Above 1 the calibration mass cannot reach 1 - alpha without the test
+    # point's own mass, which sits at +inf: the quantile is unbounded.
+    unbounded = raw_target > 1.0 + _NOISE_TOL
     ess_min = ess.min(axis=1)
 
     # A cell with valid scores but zero total weight carries no information, and
@@ -492,7 +500,9 @@ def weighted_quantile_from_weights(
     idx = np.argmax(reached, axis=1)
     idx = np.where(reached.any(axis=1), idx, np.maximum(m, 1) - 1)
     out = np.take_along_axis(sorted_scores, idx[:, np.newaxis, :], axis=1)[:, 0, :]
-    out = np.where(nonempty, out, arr.dtype.type(sentinel)).astype(arr.dtype, copy=False)
+    out = np.where(nonempty & ~unbounded, out, arr.dtype.type(sentinel)).astype(
+        arr.dtype, copy=False
+    )
 
     bad = np.flatnonzero(ess_min < min_samples - _NOISE_TOL)
     if bad.size:
@@ -516,9 +526,11 @@ def weighted_conformal_quantile(
 
     For each cell, over the valid (non-NaN) scores ``v_0..v_{m-1}`` in
     chronological order: ``w_j = rho ** (m - 1 - j)``, ``W = sum(w)``,
-    ``target = clip((1 - alpha) * (W + 1) / W, 0, 1)``, and the returned value
-    is the smallest observed score whose normalized cumulative weight reaches
+    ``target = (1 - alpha) * (W + 1) / W``, and the returned value is the
+    smallest observed score whose normalized cumulative weight reaches
     ``target`` (exact weighted order statistic, ``method="higher"`` analogue).
+    When ``target > 1`` the quantile is unbounded and the saturation sentinel
+    is returned; see :func:`weighted_quantile_from_weights`.
 
     Weights, ``W`` and the cumulative-weight comparison are computed in
     ``float64`` regardless of the score dtype (as the per-cell implementation
@@ -578,7 +590,11 @@ def weighted_quantile_per_test_point(
     ``sum(w) + w(x_test)``, so the quantile depends on the test point. This is
     equivalent to keeping the cumulative weights normalized by ``W = sum(w)``
     and moving the test weight into the target:
-    ``target_j = (1 - alpha) * (W + w_test_j) / W``.
+    ``target_j = (1 - alpha) * (W + w_test_j) / W``. When ``target_j > 1`` the
+    calibration mass cannot reach ``1 - alpha`` without the test point's own
+    mass, which sits at ``+inf``, so the quantile is unbounded and the
+    saturation sentinel (``1e300`` for ``float64``) is returned instead of the
+    largest calibration score.
 
     The calibration scores are sorted once and reused for every test point.
     Selection is then a single vectorized step: the normalized cumulative
@@ -601,7 +617,8 @@ def weighted_quantile_per_test_point(
     Returns
     -------
     NDArray, shape (n_series, n_samples, horizon)
-        Same float dtype as ``scores``.
+        Same float dtype as ``scores``. Unbounded cells carry the saturation
+        sentinel.
 
     Raises
     ------
@@ -671,7 +688,11 @@ def weighted_quantile_per_test_point(
     with np.errstate(divide="ignore", invalid="ignore"):
         cumw = np.cumsum(np.take_along_axis(w, order, axis=1), axis=1) / big_w[:, None, :]
         # (n_series, n_samples, horizon)
-        target = np.clip((1.0 - alpha) * (big_w[:, None, :] + tw) / big_w[:, None, :], 0.0, 1.0)
+        raw_target = (1.0 - alpha) * (big_w[:, None, :] + tw) / big_w[:, None, :]
+    target = np.clip(raw_target, 0.0, 1.0)
+    # Above 1 the test point's own weight, a point mass at +inf, is needed to
+    # reach 1 - alpha: the quantile is unbounded (Tibshirani et al. 2019).
+    unbounded = raw_target > 1.0 + _NOISE_TOL
 
     # cumw is non-decreasing on axis 1, so a mask-argmax is searchsorted(left).
     thr = np.where(target >= 1.0, target, target - _NOISE_TOL)  # saturated: no tolerance
@@ -679,6 +700,6 @@ def weighted_quantile_per_test_point(
     idx = np.argmax(reached, axis=1)
     idx = np.where(reached.any(axis=1), idx, np.maximum(m, 1)[:, None, :] - 1)
     out = np.take_along_axis(sorted_scores[:, :, None, :], idx[:, None, :, :], axis=1)[:, 0]
-    out = np.where(nonempty[:, None, :], out, arr.dtype.type(sentinel))
+    out = np.where(nonempty[:, None, :] & ~unbounded, out, arr.dtype.type(sentinel))
     result: NDArray[np.floating] = out.astype(arr.dtype, copy=False)
     return result

@@ -4,6 +4,8 @@ determinism, recency weighting, NaN masking.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -129,6 +131,29 @@ class TestRecencyWeighting:
             assert f.update(np.zeros((2, 1, 3)), np.full((2, 1, 3), 4.0)) is None
         assert f.n_observations_ == 130
         assert not np.allclose(before, f.score_quantile_)
+
+    def test_unreachable_rho_warns_and_round_trips(self):
+        with pytest.warns(UserWarning, match="unbounded") as rec:
+            m = NonexchangeableConformalPrediction(alpha=0.1, rho=0.85)
+        with pytest.warns(UserWarning, match="unbounded") as rec_roundtrip:
+            assert NonexchangeableConformalPrediction.model_validate(m.model_dump()) == m
+        # Attributed to the user's line on both entry points, not to pydantic.
+        assert rec[0].filename == rec_roundtrip[0].filename == __file__
+        preds, truths = _make_data(2, 200, 3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            f = m.fit(preds, truths)
+        iv = f.interval(preds[:, :4])
+        assert (iv[..., 0] <= -1e299).all()
+        assert (iv[..., 1] >= 1e299).all()
+
+    @pytest.mark.parametrize(
+        ("alpha", "rho"), [(0.1, 0.9), (0.1, 0.99), (0.1, 1.0), (0.5, 0.1), (0.6, 0.05)]
+    )
+    def test_reachable_rho_does_not_warn(self, alpha, rho):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            NonexchangeableConformalPrediction(alpha=alpha, rho=rho)
 
     def test_deep_copy_snapshot_is_independent_of_later_updates(self):
         preds, truths = _make_data(2, 120, 3)

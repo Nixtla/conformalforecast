@@ -6,8 +6,9 @@ from typing import ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import Field
+from pydantic import Field, ValidationInfo, field_validator
 
+from .._model import warn_from_validator
 from .._quantiles import weighted_conformal_quantile
 from ..base import (
     CalibrationResult,
@@ -51,6 +52,14 @@ class NonexchangeableConformalPrediction(ConformalMethod["NexCPForecaster"]):
         deterministic by construction.
     score : ScoreFunction or None, default None
         Defaults to :class:`AbsoluteResidual`.
+
+    Notes
+    -----
+    The test point carries weight 1, like the newest window, and its mass sits
+    at ``+inf`` (Barber et al. 2023). When the decayed calibration weights sum
+    to less than ``(1 - alpha) / alpha`` they cannot carry ``1 - alpha`` of
+    the mass on their own, and the interval is the whole real line, emitted as
+    the saturation sentinel bounds (about ``[-1e300, 1e300]`` for ``float64``).
     """
 
     REQUIRED_CAPABILITIES: ClassVar[tuple[type, ...]] = ()
@@ -67,9 +76,29 @@ class NonexchangeableConformalPrediction(ConformalMethod["NexCPForecaster"]):
             "conformal exactly; a smaller value weights recent windows more "
             "heavily, which is what makes the method valid under distribution "
             "shift (non-exchangeable data) at the cost of a noisier quantile "
-            "estimate from fewer effective samples."
+            "estimate from fewer effective samples. For any finite interval "
+            "rho must exceed (1 - 2 alpha) / (1 - alpha) (about 0.889 at "
+            "alpha = 0.1)."
         ),
     )
+
+    @field_validator("rho")
+    @classmethod
+    def _warn_on_unreachable_rho(cls, value: float, info: ValidationInfo) -> float:
+        # The calibration weight sum stays below 1 / (1 - rho) at any length and the
+        # test weight is 1, so 1 / (1 - rho) <= (1 - alpha) / alpha is unbounded.
+        alpha = info.data.get("alpha")
+        if alpha is None:
+            return value
+        if value < 1.0 and 1.0 / (1.0 - value) <= (1.0 - alpha) / alpha:
+            min_rho = (1.0 - 2.0 * alpha) / (1.0 - alpha)
+            warn_from_validator(
+                f"rho={value} is too small for alpha={alpha}: every interval "
+                "will be unbounded whatever the calibration length. The smallest rho "
+                f"that can give a finite interval is (1 - 2*alpha) / (1 - alpha) = "
+                f"{min_rho:.4g}."
+            )
+        return value
 
     def _default_score(self) -> ScoreFunction:
         return AbsoluteResidual()

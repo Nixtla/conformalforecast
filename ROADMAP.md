@@ -98,7 +98,7 @@ where a limit is deliberate rather than accidental, it says so.
   `recalibrate`.
 - **`DensityRatio`'s default `clip_quantile=0.99` may be too tight under
   strong covariate shift.** On the synthetic covariate-shift benchmark the
-  same weights give 0.8213 coverage at the default and 0.9167 with clipping
+  same weights give 0.8213 coverage at the default and 0.9297 with clipping
   off, against a 0.90 target — the median *test* weight saturates at the clip
   value, so the guard binds on over half the points and discards most of the
   weighting signal it was meant to protect. Measured on the sweep in
@@ -203,17 +203,6 @@ where a limit is deliberate rather than accidental, it says so.
   zero-forecast count data produces such ties routinely. Emitting NaN would
   not fix it — the diagnostics exclude NaN cells rather than scoring them as
   misses — so a real fix needs the saturation flags in the coverage functions.
-- **The weighted conformal quantile silently clamps instead of returning an
-  infinite interval.** In Tibshirani et al. (2019) the construction returns an
-  unbounded interval when `w(x_test)` is large enough that the normalized
-  calibration weights cannot reach `1 - alpha` on their own. This
-  implementation clips the target to 1.0 and returns the largest calibration
-  score instead, consistent with `weighted_conformal_quantile`. That is a
-  defensible choice — an infinite band is useless in production — but it is
-  undocumented, and it bites precisely in the high-shift regime where the
-  method is supposed to earn its keep: coverage degrades quietly rather than
-  announcing that the source data cannot answer the question. It should at
-  minimum be surfaced in `adapt()`'s diagnostics.
 - **`weighted_quantile_per_test_point` materializes an
   `(n_series, n_windows, n_samples, horizon)` boolean array.** At 100 series,
   500 calibration windows, 500 test samples and horizon 24 that is roughly
