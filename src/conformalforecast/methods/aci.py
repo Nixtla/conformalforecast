@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import warnings
 from typing import ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field, field_validator
 
+from .._model import warn_from_validator
 from .._quantiles import (
     ExpandingSortedScores,
     _aci_levels,
@@ -108,10 +108,9 @@ class AdaptiveConformalInference(ConformalMethod["ACIForecaster"]):
     @classmethod
     def _warn_on_large_gamma(cls, value: float) -> float:
         if value >= 0.1:
-            warnings.warn(
+            warn_from_validator(
                 f"gamma={value} is unusually large; Gibbs & Candes recommend "
-                "[0.005, 0.05]. Updates will be very noisy.",
-                stacklevel=2,
+                "[0.005, 0.05]. Updates will be very noisy."
             )
         return value
 

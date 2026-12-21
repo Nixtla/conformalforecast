@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import warnings
 from typing import ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field, ValidationInfo, field_validator
 
+from .._model import warn_from_validator
 from .._quantiles import weighted_conformal_quantile
 from ..base import (
     CalibrationResult,
@@ -92,13 +92,11 @@ class NonexchangeableConformalPrediction(ConformalMethod["NexCPForecaster"]):
             return value
         if value < 1.0 and 1.0 / (1.0 - value) <= (1.0 - alpha) / alpha:
             min_rho = (1.0 - 2.0 * alpha) / (1.0 - alpha)
-            warnings.warn(
+            warn_from_validator(
                 f"rho={value} is too small for alpha={alpha}: every interval "
                 "will be unbounded whatever the calibration length. The smallest rho "
                 f"that can give a finite interval is (1 - 2*alpha) / (1 - alpha) = "
-                f"{min_rho:.4g}.",
-                UserWarning,
-                stacklevel=2,
+                f"{min_rho:.4g}."
             )
         return value
 

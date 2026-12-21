@@ -133,10 +133,12 @@ class TestRecencyWeighting:
         assert not np.allclose(before, f.score_quantile_)
 
     def test_unreachable_rho_warns_and_round_trips(self):
-        with pytest.warns(UserWarning, match="unbounded"):
+        with pytest.warns(UserWarning, match="unbounded") as rec:
             m = NonexchangeableConformalPrediction(alpha=0.1, rho=0.85)
-        with pytest.warns(UserWarning, match="unbounded"):
+        with pytest.warns(UserWarning, match="unbounded") as rec_roundtrip:
             assert NonexchangeableConformalPrediction.model_validate(m.model_dump()) == m
+        # Attributed to the user's line on both entry points, not to pydantic.
+        assert rec[0].filename == rec_roundtrip[0].filename == __file__
         preds, truths = _make_data(2, 200, 3)
         with warnings.catch_warnings():
             warnings.simplefilter("error")

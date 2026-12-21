@@ -36,9 +36,10 @@ class TestConstructor:
                 AdaptiveConformalInference(alpha=0.1, gamma=bad)
 
     def test_large_gamma_warns_but_constructs(self):
-        with pytest.warns(UserWarning, match="unusually large"):
+        with pytest.warns(UserWarning, match="unusually large") as rec:
             method = AdaptiveConformalInference(alpha=0.1, gamma=0.5)
         assert method.gamma == 0.5
+        assert rec[0].filename == __file__  # the user's line, not pydantic's
 
     def test_gamma_of_exactly_point_one_warns(self):
         # gamma=0.1 already saturates alpha_t on short streams, so the
