@@ -411,6 +411,56 @@ class TestOnlineUpdate:
         assert m.model_dump() == before
         assert m.aggregator.cumulative_losses_ is None
 
+    def test_intervals_stay_finite_after_a_missing_truth(self):
+        preds, truths = _make_data(1, 60, 1)
+        truths[0, 45] = np.nan
+        fitted = AggregatedAdaptiveConformalInference(alpha=0.1).fit(preds[:, :40], truths[:, :40])
+        for t in range(40, 60):
+            fitted.update(preds[:, [t]], truths[:, [t]])
+            assert np.isfinite(fitted.interval(preds[:, [t]])).all()
+
+    def test_update_skips_missing_truths_and_moves_the_other_cells(self):
+        preds, truths = _make_data(2, 60, 2)
+        fitted = AggregatedAdaptiveConformalInference(alpha=0.1).fit(preds[:, :40], truths[:, :40])
+        full = fitted.model_copy(deep=True)
+        before = fitted.model_copy(deep=True)
+        truth = truths[:, [40]].copy()
+        full.update(preds[:, [40]], truth)
+        truth[0, 0, 1] = np.nan
+        fitted.update(preds[:, [40]], truth)
+        missing = np.isnan(truth[:, 0, :])
+
+        def state(f):
+            return (
+                f.alpha_t_per_expert_,
+                f.aggregator_lower_.weights(),
+                f.aggregator_upper_.weights(),
+            )
+
+        for got, old, moved in zip(state(fitted), state(before), state(full), strict=True):
+            np.testing.assert_array_equal(got[:, missing], old[:, missing])
+            np.testing.assert_array_equal(got[:, ~missing], moved[:, ~missing])
+            assert (got[:, ~missing] != old[:, ~missing]).any(axis=0).all()
+
+    def test_updates_match_a_full_fit_with_missing_truths(self):
+        preds, truths = _make_data(2, 60, 2)
+        truths[0, 45, 0] = np.nan
+        truths[1, 50:53] = np.nan
+        # Explicit clips: the default ones depend on which truths fit() saw.
+        method = AggregatedAdaptiveConformalInference(
+            alpha=0.1, interval_clip_lower=-50.0, interval_clip_upper=50.0
+        )
+        online = method.fit(preds[:, :40], truths[:, :40])
+        for t in range(40, 60):
+            online.update(preds[:, [t]], truths[:, [t]])
+        full = method.fit(preds, truths)
+        np.testing.assert_allclose(online.alpha_t_per_expert_, full.alpha_t_per_expert_, rtol=1e-12)
+        for name in ("aggregator_lower_", "aggregator_upper_"):
+            np.testing.assert_allclose(
+                getattr(online, name).weights(), getattr(full, name).weights(), rtol=1e-12
+            )
+        np.testing.assert_allclose(online.interval(preds), full.interval(preds), rtol=1e-12)
+
 
 class TestNaNMasking:
     def test_ragged_equals_per_series_dense_fit(self):

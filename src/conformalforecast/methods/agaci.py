@@ -532,6 +532,9 @@ class AgACIForecaster(ConformalForecaster):
         """
         Roll per-expert ``alpha_t`` and both aggregators forward one step.
 
+        Cells whose score is NaN (a missing truth) keep their ``alpha_t`` and
+        aggregator weights.
+
         Parameters
         ----------
         prediction : Forecast, shape (n_series, 1, horizon)
@@ -553,6 +556,8 @@ class AgACIForecaster(ConformalForecaster):
             raise ValueError(
                 f"prediction and truth must have shape {expected}, got {p.shape} and {t.shape}"
             )
+        new_score = self.score_fn_.score(p, t)  # (n_series, 1, horizon)
+        keep = ~np.isnan(new_score[:, 0, :])[None, :, :]
         dtype = self.scores_.dtype
         point_sq = p[:, 0, :]
         truth_sq = t[:, 0, :]
@@ -563,15 +568,20 @@ class AgACIForecaster(ConformalForecaster):
         )
         beta_lower = method.alpha / 2.0
         beta_upper = 1.0 - method.alpha / 2.0
-        self.aggregator_lower_.update(_pinball_loss(truth_sq[None, :, :], lower, beta_lower))
-        self.aggregator_upper_.update(_pinball_loss(truth_sq[None, :, :], upper, beta_upper))
+        losses_lower = _pinball_loss(truth_sq[None, :, :], lower, beta_lower)
+        losses_upper = _pinball_loss(truth_sq[None, :, :], upper, beta_upper)
+        # The cumulative loss never recovers from a NaN, so missing cells add 0.
+        self.aggregator_lower_.update(np.where(keep, losses_lower, 0.0))
+        self.aggregator_upper_.update(np.where(keep, losses_upper, 0.0))
 
         # Against the unclipped interval, as in fit: each expert stays an ACI run.
         missed = (truth_sq[None, :, :] < raw_lower) | (truth_sq[None, :, :] > raw_upper)
         missed = (missed | empty).astype(dtype)  # the empty set always misses
         gammas_arr = np.asarray(method.gammas, dtype=dtype).reshape(method.n_experts, 1, 1)
-        self.alpha_t_per_expert_ = self.alpha_t_per_expert_ + gammas_arr * (method.alpha - missed)
+        step = gammas_arr * (method.alpha - missed)
+        self.alpha_t_per_expert_ = np.where(
+            keep, self.alpha_t_per_expert_ + step, self.alpha_t_per_expert_
+        )
 
-        new_score = self.score_fn_.score(p, t)
         self.scores_ = np.concatenate([self.scores_, new_score], axis=1)
         self.n_observations_ += 1

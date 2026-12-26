@@ -330,6 +330,8 @@ class ACIForecaster(ConformalForecaster):
         """
         Roll ``alpha_t_`` forward with a new ``(prediction, truth)`` pair.
 
+        Cells whose score is NaN (a missing truth) keep their ``alpha_t_``.
+
         Parameters
         ----------
         prediction : Forecast, shape (n_series, 1, horizon)
@@ -356,4 +358,7 @@ class ACIForecaster(ConformalForecaster):
         self.scores_ = np.concatenate([self.scores_, new_score], axis=1)
         self.n_observations_ += 1
         method = self.method_
-        self.alpha_t_ = self.alpha_t_ + method.gamma * (method.alpha - missed)
+        # A missing outcome is neither a hit nor a miss, as in fit.
+        valid = ~np.isnan(new_score[:, 0, :])
+        step = method.gamma * (method.alpha - missed)
+        self.alpha_t_ = np.where(valid, self.alpha_t_ + step, self.alpha_t_)

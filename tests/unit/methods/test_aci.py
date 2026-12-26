@@ -141,6 +141,34 @@ class TestOnlineUpdate:
         assert not np.array_equal(f.alpha_t_, alpha_t)
         assert f.n_observations_ == n_obs + 1
 
+    def test_update_skips_missing_truths_and_moves_the_other_cells(self):
+        preds, truths = _make_data(2, 60, 2)
+        fitted = AdaptiveConformalInference(alpha=0.1, gamma=0.05).fit(
+            preds[:, :40], truths[:, :40]
+        )
+        full = fitted.model_copy(deep=True)
+        before = fitted.alpha_t_.copy()
+        truth = truths[:, [40]].copy()
+        full.update(preds[:, [40]], truth)
+        truth[0, 0, 1] = np.nan
+        fitted.update(preds[:, [40]], truth)
+        missing = np.isnan(truth[:, 0, :])
+        np.testing.assert_array_equal(fitted.alpha_t_[missing], before[missing])
+        np.testing.assert_array_equal(fitted.alpha_t_[~missing], full.alpha_t_[~missing])
+        assert (fitted.alpha_t_[~missing] != before[~missing]).all()
+
+    def test_updates_match_a_full_fit_with_missing_truths(self):
+        preds, truths = _make_data(2, 60, 2)
+        truths[0, 45, 0] = np.nan
+        truths[1, 50:53] = np.nan
+        method = AdaptiveConformalInference(alpha=0.1, gamma=0.05)
+        online = method.fit(preds[:, :40], truths[:, :40])
+        for t in range(40, 60):
+            online.update(preds[:, [t]], truths[:, [t]])
+        full = method.fit(preds, truths)
+        np.testing.assert_allclose(online.alpha_t_, full.alpha_t_, rtol=1e-12)
+        np.testing.assert_array_equal(online.scores_, full.scores_)
+
 
 class TestLifecycle:
     def test_fit_returns_new_object_and_leaves_method_untouched(self):
