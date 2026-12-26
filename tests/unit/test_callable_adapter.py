@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from conformalforecast.adapters.callable import CallableAdapter
+from conformalforecast.base import UnsupportedCapability
 from conformalforecast.capabilities import (
     SupportsBootstrap,
     SupportsCrossValidation,
@@ -97,6 +98,48 @@ class TestCapabilityMixins:
         ):
             with pytest.raises(TypeError):
                 cap()  # type: ignore[abstract]
+
+
+class TestBootstrap:
+    """``SupportsBootstrap`` is offered only when a ``bootstrap_fn`` is given."""
+
+    @staticmethod
+    def _members(history: np.ndarray, n_bootstraps: int, seed: int) -> np.ndarray:
+        offsets = np.random.default_rng(seed).normal(size=n_bootstraps)
+        return history[:, -1:, None] + offsets[None, :, None]
+
+    def test_without_bootstrap_fn_the_capability_is_absent(self) -> None:
+        adapter = CallableAdapter(predict_fn=lambda h: h[:, -1:], horizon=1, n_series=2)
+        assert adapter.supports(SupportsBootstrap) is False
+        with pytest.raises(UnsupportedCapability, match="bootstrap_fn"):
+            adapter.bootstrap_predict(np.zeros((2, 5)), n_bootstraps=3)
+
+    def test_bootstrap_predict_forwards_the_count_and_the_seed(self) -> None:
+        adapter = CallableAdapter(
+            predict_fn=lambda h: h[:, -1:], horizon=1, n_series=2, bootstrap_fn=self._members
+        )
+        assert adapter.supports(SupportsBootstrap) is True
+        history = np.arange(10.0).reshape(2, 5)
+        out = adapter.bootstrap_predict(history, n_bootstraps=4, seed=7)
+        assert out.shape == (2, 4, 1)
+        np.testing.assert_array_equal(out, self._members(history, 4, 7))
+
+    def test_wrong_shape_from_bootstrap_fn_raises(self) -> None:
+        adapter = CallableAdapter(
+            predict_fn=lambda h: h[:, -1:],
+            horizon=1,
+            n_series=2,
+            bootstrap_fn=lambda h, n, seed: np.zeros((2, n)),
+        )
+        with pytest.raises(ValueError, match="bootstrap_fn must return shape"):
+            adapter.bootstrap_predict(np.zeros((2, 5)), n_bootstraps=3)
+
+    def test_other_capabilities_are_unchanged(self) -> None:
+        adapter = CallableAdapter(
+            predict_fn=lambda h: h[:, -1:], horizon=1, n_series=2, bootstrap_fn=self._members
+        )
+        assert adapter.supports(SupportsQuantiles) is False
+        assert adapter.supports(SupportsCrossValidation) is False
 
 
 class TestPredict:

@@ -25,17 +25,19 @@ where the forecaster is bound — at the top of `calibrate` / `calibrate_cv`.
 
 | | Refit | Quantiles | Bootstrap | CV | CV + quantiles |
 |---|:--:|:--:|:--:|:--:|:--:|
-| `CallableAdapter` | – | – | – | – | – |
+| `CallableAdapter` | – | – | with `bootstrap_fn` | – | – |
 | `StatsForecastAdapter` | ✅ | ✅ | – | ✅ | ✅ |
 | `MLForecastAdapter` | ✅ | – | – | ✅ | – |
 | `NeuralForecastAdapter` | ✅ | ✅ | – | ✅ | ✅ |
 
 Two consequences worth knowing before you pick one:
 
-- **`CallableAdapter` declares nothing**, so it works with `calibrate()` and
-  explicit arrays but not `calibrate_cv()`. It is the simplest way to wrap a
-  model you already have, and the workhorse of the test suite. A
-  quantile-capable variant lives in `tests/helpers.py`.
+- **`CallableAdapter` declares almost nothing**, so it works with `calibrate()`
+  and explicit arrays but not `calibrate_cv()`. It is the simplest way to wrap a
+  model you already have, and the workhorse of the test suite. Given a
+  `bootstrap_fn` it also serves a bootstrap ensemble, which is what
+  [EnbPI](../methods/enbpi.html) needs. A quantile-capable variant lives in
+  `tests/helpers.py`.
 - **`MLForecastAdapter` has no quantile support**, so it cannot back
   `ConformalizedQuantileRegression`. Calibration fails immediately rather than
   at predict time.
@@ -89,8 +91,8 @@ implement every abstract method including the keyword-only `X=None` on
 
 ## Next
 
-- [StatsForecast](./statsforecast.html) — the most capable adapter; all seven methods work
-  behind it.
+- [StatsForecast](./statsforecast.html) — the most capable adapter; every method but
+  EnbPI, which needs a bootstrap ensemble, works behind it.
 - [MLForecast](./mlforecast.html) — a global gradient-boosted model, and the one
   capability gap.
 - [NeuralForecast](./neuralforecast.html) — horizon from the model, quantiles from the

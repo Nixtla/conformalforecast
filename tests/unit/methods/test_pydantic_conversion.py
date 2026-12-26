@@ -38,6 +38,7 @@ from conformalforecast.methods import (
     AdaptiveConformalInference,
     AggregatedAdaptiveConformalInference,
     ConformalizedQuantileRegression,
+    EnsembleBatchPredictionIntervals,
     NonexchangeableConformalPrediction,
     SequentialPredictiveConformalInference,
     SplitConformal,
@@ -60,6 +61,7 @@ NON_DEFAULT_SCORE: dict[type, tuple[ScoreFunction, dict[str, Any]]] = {
         {"symmetric": False, "alpha_lo": 0.05, "alpha_hi": 0.95},
     ),
     ConformalizedQuantileRegression: (QuantileScore(), {}),
+    EnsembleBatchPredictionIntervals: (AbsoluteResidual(), {"n_bootstraps": 5, "batch_size": 3}),
     AdaptiveConformalInference: (SignedResidual(), {}),
     AggregatedAdaptiveConformalInference: (SignedResidual(), {}),
     NonexchangeableConformalPrediction: (SignedResidual(), {}),
@@ -82,10 +84,17 @@ def test_every_method_forbids_extras(cls: type) -> None:
 @pytest.mark.parametrize("cls", ALL_METHODS, ids=lambda c: c.__name__)
 def test_class_metadata_is_never_a_field(cls: type) -> None:
     """ClassVar, not a field — otherwise it lands on the LLM-facing schema."""
-    for name in ("IS_ONLINE", "CONSUMES_QUANTILES", "SCORE_TYPE", "REQUIRED_CAPABILITIES"):
+    for name in (
+        "IS_ONLINE",
+        "CONSUMES_QUANTILES",
+        "CONSUMES_ENSEMBLE",
+        "SCORE_TYPE",
+        "REQUIRED_CAPABILITIES",
+    ):
         assert name not in cls.model_fields
     assert isinstance(cls.IS_ONLINE, bool)
     assert isinstance(cls.CONSUMES_QUANTILES, bool)
+    assert isinstance(cls.CONSUMES_ENSEMBLE, bool)
 
 
 @pytest.mark.parametrize("cls", ALL_METHODS, ids=lambda c: c.__name__)

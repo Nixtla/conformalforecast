@@ -29,7 +29,10 @@ Shapes
 
 A method that ``CONSUMES_QUANTILES`` (CQR) takes a quantile cube in place of
 point forecasts: ``(n_series, n_windows | n_samples, horizon, 2)``, last axis
-``(q_lo, q_hi)``.
+``(q_lo, q_hi)``. A method that ``CONSUMES_ENSEMBLE`` (EnbPI) takes an
+ensemble cube, ``(n_series, n_windows | n_samples, horizon, n_bootstraps)``,
+last axis the bootstrap members; the forecaster surface fills it through
+:class:`~conformalforecast.capabilities.SupportsBootstrap`.
 
 A NaN cell in ``predictions``/``truths`` at ``fit`` time means "this window
 does not exist for this series" (ragged panels via left-NaN padding). NaN
@@ -196,6 +199,23 @@ class ConformalForecaster(ArrayModel, ABC):
         """
         return None
 
+    def _ensemble_point(self, ensemble: NDArray[np.floating]) -> Forecast:
+        """
+        The point forecast an ensemble cube stands for (ensemble methods only).
+
+        ``predict`` reports it as ``PredictionResult.point`` for a method that
+        ``CONSUMES_ENSEMBLE``; the base implementation raises.
+
+        Parameters
+        ----------
+        ensemble : NDArray, shape (n_series, n_samples, horizon, n_bootstraps)
+
+        Returns
+        -------
+        Forecast, shape (n_series, n_samples, horizon)
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not consume an ensemble.")
+
     # ------------------------------------------------------------------
     # Forecaster surface
     # ------------------------------------------------------------------
@@ -237,7 +257,8 @@ class ConformalForecaster(ArrayModel, ABC):
         X : Exog or None, shape (n_series, 1, horizon, n_features)
             Exogenous features, forwarded to ``forecaster_.predict`` and
             :meth:`interval`. Methods that do not use them ignore ``X``.
-            Not supported for quantile-consuming methods (CQR).
+            Not supported for quantile-consuming methods (CQR) or
+            ensemble-consuming methods (EnbPI).
 
         Returns
         -------
@@ -250,7 +271,8 @@ class ConformalForecaster(ArrayModel, ABC):
         CalibrationError
             If no forecaster is bound (the object came from a bare ``fit``).
         NotImplementedError
-            If ``X`` is not None and the method is quantile-consuming.
+            If ``X`` is not None and the method is quantile- or
+            ensemble-consuming.
         """
         forecaster = self._bound_forecaster("predict")
         method = self.method_
@@ -268,6 +290,21 @@ class ConformalForecaster(ArrayModel, ABC):
             qp = np.transpose(q_pred, (0, 2, 1))[:, np.newaxis, :, :]
             point: Forecast = (qp[..., 0] + qp[..., 1]) / 2.0
             interval = self.interval(qp)
+        elif type(method).CONSUMES_ENSEMBLE:
+            if X is not None:
+                raise NotImplementedError(
+                    "Exogenous X with ensemble-consuming methods (EnbPI) is not supported."
+                )
+            from ..capabilities import SupportsBootstrap
+
+            assert isinstance(forecaster, SupportsBootstrap)  # checked when bound
+            members = forecaster.bootstrap_predict(
+                history, method._ensemble_size(), seed=method.seed
+            )
+            # (n_series, n_bootstraps, horizon) -> (n_series, 1, horizon, n_bootstraps)
+            ensemble = np.transpose(members, (0, 2, 1))[:, np.newaxis, :, :]
+            point = self._ensemble_point(ensemble)
+            interval = self.interval(ensemble)
         else:
             point = forecaster.predict(history, X=X)
             interval = self.interval(point, X=X)
@@ -501,6 +538,10 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
     #: True when ``fit``'s ``predictions`` (and the fitted ``interval``'s) are a
     #: quantile cube, shape (n_series, n_windows | n_samples, horizon, 2).
     CONSUMES_QUANTILES: ClassVar[bool] = False
+    #: True when ``fit``'s ``predictions`` (and the fitted ``interval``'s) may be
+    #: an ensemble cube, shape (n_series, n_windows | n_samples, horizon,
+    #: n_bootstraps), which the forecaster surface fills via ``SupportsBootstrap``.
+    CONSUMES_ENSEMBLE: ClassVar[bool] = False
     #: The class every configured ``score`` must be an instance of. Only ever
     #: used in ``isinstance``, so the abstract base is a legitimate value here.
     SCORE_TYPE: ClassVar[type[ScoreFunction]] = ScoreFunction  # type: ignore[type-abstract]
@@ -692,6 +733,33 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
             f"{type(self).__name__} does not declare calibration quantile levels."
         )
 
+    def _ensemble_size(self) -> int:
+        """
+        Number of bootstrap members to request (ensemble methods only).
+
+        The base implementation raises; ensemble-consuming methods (EnbPI)
+        override it.
+
+        Returns
+        -------
+        int
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not consume an ensemble.")
+
+    def _aggregate_members(self, ensemble: NDArray[np.floating]) -> NDArray[np.floating]:
+        """
+        Aggregate an ensemble cube over its member axis (ensemble methods only).
+
+        Parameters
+        ----------
+        ensemble : NDArray, shape (n_series, n_windows, horizon, n_bootstraps)
+
+        Returns
+        -------
+        NDArray, shape (n_series, n_windows, horizon)
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not consume an ensemble.")
+
     # ------------------------------------------------------------------
     # Calibration
     # ------------------------------------------------------------------
@@ -708,8 +776,9 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
         Fit the conformal correction on an explicit calibration set.
 
         Loops over ``histories`` via ``forecaster.predict_batch`` (or
-        ``predict_quantiles`` when the method ``CONSUMES_QUANTILES``) and hands
-        the resulting arrays to :meth:`fit`. Works with any adapter.
+        ``predict_quantiles`` when the method ``CONSUMES_QUANTILES``, or
+        ``bootstrap_predict`` when it ``CONSUMES_ENSEMBLE``) and hands the
+        resulting arrays to :meth:`fit`. Works with any adapter.
 
         Parameters
         ----------
@@ -723,7 +792,8 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
         X : Exog or None, shape (n_series, len(histories), horizon, n_features)
             Exogenous features, forwarded to ``forecaster.predict_batch`` and
             :meth:`fit`. Methods that do not use them ignore ``X``. Not
-            supported for quantile-consuming methods (CQR).
+            supported for quantile-consuming methods (CQR) or
+            ensemble-consuming methods (EnbPI).
 
         Returns
         -------
@@ -738,7 +808,8 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
         ValueError
             If either ``histories`` or ``truths`` is missing.
         NotImplementedError
-            If ``X`` is not None and the method is quantile-consuming.
+            If ``X`` is not None and the method is quantile- or
+            ensemble-consuming.
         InsufficientCalibrationSamples
             If any series has too few effective calibration samples (raised by
             :meth:`fit`, per series).
@@ -756,6 +827,14 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
             qp = self._collect_quantile_predictions_loop(forecaster, histories)
             fitted = self.fit(qp, truths_arr)
             fitted._store_calibration_quantile(qp, truths_arr)
+        elif self.CONSUMES_ENSEMBLE:
+            if X is not None:
+                raise NotImplementedError(
+                    "Exogenous X with ensemble-consuming methods (EnbPI) is not supported."
+                )
+            ensemble = self._collect_ensemble_predictions_loop(forecaster, histories)
+            fitted = self.fit(ensemble, truths_arr)
+            fitted._store_calibration_point(self._aggregate_members(ensemble), truths_arr)
         else:
             preds = forecaster.predict_batch(histories, X=X)
             fitted = self.fit(preds, truths_arr, X=X)
@@ -821,7 +900,9 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
             If ``X`` is not None.
         UnsupportedCapability
             If the adapter does not provide the required cross-validation
-            capability.
+            capability, or the method ``CONSUMES_ENSEMBLE``: no adapter
+            cross-validates a bootstrap ensemble, so EnbPI calibrates through
+            :meth:`calibrate`.
         InsufficientCalibrationSamples
             If any series has too few effective calibration samples (raised by
             :meth:`fit`, per series).
@@ -837,6 +918,12 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
             SupportsCrossValidationQuantiles,
         )
 
+        if self.CONSUMES_ENSEMBLE:
+            raise UnsupportedCapability(
+                f"{type(self).__name__} needs a bootstrap ensemble per calibration "
+                "window, which no cross-validation path produces. Pass explicit "
+                "(histories, truths) to calibrate() instead."
+            )
         if self.CONSUMES_QUANTILES:
             if not forecaster.supports(SupportsCrossValidationQuantiles):
                 raise UnsupportedCapability(
@@ -902,6 +989,35 @@ class ConformalMethod(ArrayModel, ABC, Generic[F]):
             [forecaster.predict_quantiles(h, quantiles) for h in histories],
             axis=0,
         )  # (n_windows, n_series, 2, horizon)
+        return np.transpose(raw, (1, 0, 3, 2))
+
+    def _collect_ensemble_predictions_loop(
+        self, forecaster: ForecasterAdapter, histories: list[Series]
+    ) -> NDArray[np.floating]:
+        """
+        Query the forecaster's bootstrap ensemble for each calibration window.
+
+        Parameters
+        ----------
+        forecaster : ForecasterAdapter
+            The adapter bound by the calling entry point; must implement
+            :class:`SupportsBootstrap`.
+        histories : list of Series, each shape (n_series, T)
+
+        Returns
+        -------
+        NDArray, shape (n_series, n_windows, horizon, n_bootstraps)
+            Members on the last axis. A NaN member is one whose bootstrap
+            sample contained that window.
+        """
+        from ..capabilities import SupportsBootstrap
+
+        assert isinstance(forecaster, SupportsBootstrap)  # checked when bound
+        n_bootstraps = self._ensemble_size()
+        raw = np.stack(
+            [forecaster.bootstrap_predict(h, n_bootstraps, seed=self.seed) for h in histories],
+            axis=0,
+        )  # (n_windows, n_series, n_bootstraps, horizon)
         return np.transpose(raw, (1, 0, 3, 2))
 
 

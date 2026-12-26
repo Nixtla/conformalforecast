@@ -24,6 +24,7 @@ Each conformal method in `conformalforecast` is **a pair of classes**:
 | `AggregatedAdaptiveConformalInference` | `AgACIForecaster` |
 | `NonexchangeableConformalPrediction` | `NexCPForecaster` |
 | `SequentialPredictiveConformalInference` | `SPCIForecaster` |
+| `EnsembleBatchPredictionIntervals` | `EnbPIForecaster` |
 
 Split conformal and CQR share a fitted class because, once fitted, both are the
 same thing: a fixed per-cell offset applied through the score.

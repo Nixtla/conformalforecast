@@ -11,6 +11,8 @@ description: Uniform interface over statsforecast, mlforecast, neuralforecast an
         - predict
         - predict_batch
         - predict_fn
+        - bootstrap_fn
+        - bootstrap_predict
         - supports
 
 ::: conformalforecast.adapters.StatsForecastAdapter

@@ -5,6 +5,7 @@ from __future__ import annotations
 from .aci import ACIForecaster, AdaptiveConformalInference
 from .agaci import AgACIForecaster, AggregatedAdaptiveConformalInference
 from .cqr import ConformalizedQuantileRegression
+from .enbpi import EnbPIForecaster, EnsembleBatchPredictionIntervals
 from .fixed_offset import FixedOffsetForecaster
 from .nexcp import NexCPForecaster, NonexchangeableConformalPrediction
 from .spci import SequentialPredictiveConformalInference, SPCIForecaster
@@ -17,6 +18,8 @@ __all__ = [
     "AgACIForecaster",
     "AggregatedAdaptiveConformalInference",
     "ConformalizedQuantileRegression",
+    "EnbPIForecaster",
+    "EnsembleBatchPredictionIntervals",
     "FixedOffsetForecaster",
     "NexCPForecaster",
     "NonexchangeableConformalPrediction",

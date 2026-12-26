@@ -16,8 +16,8 @@
 [![Docs](https://github.com/Nixtla/conformalforecast/actions/workflows/build-docs.yaml/badge.svg)](https://github.com/Nixtla/conformalforecast/actions/workflows/build-docs.yaml)
 
 **ConformalForecast** turns any point forecaster into one that emits calibrated
-prediction intervals. It ships seven conformal methods — split, CQR, ACI, AgACI,
-NexCP, SPCI, and weighted split — with a focus on the online and adaptive
+prediction intervals. It ships eight conformal methods — split, CQR, ACI, AgACI,
+NexCP, SPCI, EnbPI, and weighted split — with a focus on the online and adaptive
 variants designed for non-exchangeable, sequential data. It works with
 StatsForecast, MLForecast, NeuralForecast, or a plain Python callable.
 </div>
@@ -114,6 +114,7 @@ for the full walkthrough, including measured coverage on a held-out split.
 | `AggregatedAdaptiveConformalInference` | shift without picking a learning rate | ✅ | Zaffran et al. 2022 |
 | `NonexchangeableConformalPrediction` | shift, by down-weighting stale residuals | ✅ | Barber et al. 2023 |
 | `SequentialPredictiveConformalInference` | conditional coverage, via a quantile regressor | ✅ | Xu & Xie 2023 |
+| `EnsembleBatchPredictionIntervals` | no held-out calibration set, via a bootstrap ensemble | ✅ | Xu & Xie 2021 |
 | `WeightedSplit` | covariate shift and transfer, by reweighting calibration scores | – | Tibshirani et al. 2019 |
 
 The fitted objects of online methods implement `update(prediction, truth)`,

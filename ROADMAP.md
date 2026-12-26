@@ -121,12 +121,14 @@ where a limit is deliberate rather than accidental, it says so.
   pooled calibration quantile but the test point's own weight is ignored. So
   weighting-with-test-point-normalization and serving a target panel of a
   different series count are individually available and not jointly.
-- **`SupportsBootstrap` is exported but dead.** No adapter implements
-  `bootstrap_predict`, no method requires it, and the only test references assert
-  that adapters *do not* implement it. Its docstring points at EnbPI, which is
-  not shipped. Either implement EnbPI or drop the mixin from the public API —
-  exporting a capability nobody can satisfy is a promise the package does not
-  keep.
+- **No Nixtla adapter implements `SupportsBootstrap`.** EnbPI requires it,
+  and `CallableAdapter(bootstrap_fn=...)` provides it, but the StatsForecast,
+  MLForecast and NeuralForecast adapters do not resample their training data,
+  so EnbPI's forecaster surface is unreachable through them and its
+  `calibrate_cv` has no path at all. The array surface takes any ensemble.
+  Refitting each library's model on resampled histories -- rows of lag features
+  for MLForecast, a block bootstrap of the series for the others -- is the
+  missing piece.
 
 ## Statistical caveats worth fixing or documenting louder
 
@@ -278,8 +280,6 @@ next increment for the shim.
 
 ## Under consideration
 
-- **EnbPI** — would give `SupportsBootstrap` a reason to exist, and is the
-  obvious eighth method.
 - **Conditional-coverage diagnostics beyond binning** — `coverage_by_magnitude_bin`
   and `coverage_by_group` are coarse instruments for the question SPCI is trying
   to answer.
