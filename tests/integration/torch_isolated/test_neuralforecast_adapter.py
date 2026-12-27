@@ -518,6 +518,107 @@ class TestCrossValidate:
 
 
 # ===========================================================================
+# Backtest isolation tests
+# ===========================================================================
+
+_N_WINDOWS, _STEP = 4, 3
+_QUANTILES = np.array([0.1, 0.9])
+
+
+def _isolation_nf(loss: Any, fit_df: pd.DataFrame) -> Any:
+    model = _make_model("univariate", horizon=3, n_series=2, loss=loss, max_steps=30)
+    nf = NeuralForecast(models=[model], freq="D", local_scaler_type="standard")
+    nf.fit(fit_df)
+    return nf
+
+
+def _wrap(nf: Any, df: pd.DataFrame) -> NeuralForecastAdapter:
+    return NeuralForecastAdapter(nf=nf, train_df=df, freq="D", model_name="MLP")
+
+
+def _backtest(adapter: NeuralForecastAdapter, quantile: bool, refit: bool | int) -> np.ndarray:
+    if quantile:
+        return adapter.cross_validate_quantiles(_N_WINDOWS, _STEP, _QUANTILES, refit=refit)[0]
+    return adapter.cross_validate(_N_WINDOWS, _STEP, refit=refit)[0]
+
+
+@pytest.mark.parametrize("refit", [False, True, 2])
+@pytest.mark.parametrize(
+    "loss",
+    [MAE(), MQLoss(level=[80]), DistributionLoss("Normal", level=[80])],
+    ids=["mae", "mqloss", "distribution"],
+)
+class TestBacktestIsolation:
+    """A backtest neither sees nor changes the weights of the fitted ``nf``."""
+
+    def test_predict_is_unchanged(self, loss: Any, refit: bool | int) -> None:
+        df = _make_df(n_series=2)
+        adapter = _wrap(_isolation_nf(loss, df), df)
+        history = adapter._train_panel
+        quantile = not isinstance(loss, MAE)
+
+        def forecast() -> np.ndarray:
+            # An MQLoss model emits quantile columns only, no point forecast.
+            if quantile:
+                return adapter.predict_quantiles(history, _QUANTILES)
+            return adapter.predict(history)
+
+        before = forecast()
+        _backtest(adapter, quantile, refit)
+        np.testing.assert_array_equal(forecast(), before)
+
+    def test_forecasts_do_not_depend_on_what_nf_was_fitted_on(
+        self, loss: Any, refit: bool | int
+    ) -> None:
+        df = _make_df(n_series=2)
+        test_size = 3 + _STEP * (_N_WINDOWS - 1)
+        before_windows = df[df["ds"] <= df["ds"].max() - pd.Timedelta(days=test_size)]
+        quantile = not isinstance(loss, MAE)
+
+        saw_everything = _backtest(_wrap(_isolation_nf(loss, df), df), quantile, refit)
+        saw_no_window = _backtest(_wrap(_isolation_nf(loss, before_windows), df), quantile, refit)
+        np.testing.assert_array_equal(saw_everything, saw_no_window)
+
+
+def test_loaded_nf_backtests_from_untrained_weights(tmp_path: Any) -> None:
+    """``NeuralForecast.load`` keeps the trained weights as the initial models."""
+    df = _make_df(n_series=2)
+    nf = _isolation_nf(MAE(), df)
+    nf.save(str(tmp_path / "nf"), overwrite=True)
+    loaded = NeuralForecast.load(str(tmp_path / "nf"))
+
+    np.testing.assert_array_equal(
+        _backtest(_wrap(loaded, df), False, False), _backtest(_wrap(nf, df), False, False)
+    )
+
+
+def test_refit_starts_from_untrained_weights() -> None:
+    df = _make_df(n_series=2)
+    short = df[df["ds"] < df["ds"].min() + pd.Timedelta(days=80)]
+    adapter = _wrap(_isolation_nf(MAE(), df), df)
+    direct = _wrap(_isolation_nf(MAE(), short), short)
+    history = direct._train_panel
+
+    adapter.refit(history)
+    np.testing.assert_array_equal(adapter.predict(history), direct.predict(history))
+
+
+def test_failed_refit_keeps_the_trained_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    df = _make_df(n_series=2)
+    adapter = _wrap(_isolation_nf(MAE(), df), df)
+    history = adapter._train_panel
+    before = adapter.predict(history)
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("training failed")
+
+    monkeypatch.setattr(adapter.nf, "fit", fail)
+    with pytest.raises(RuntimeError, match="training failed"):
+        adapter.refit(history)
+    np.testing.assert_array_equal(adapter.predict(history), before)
+
+
+# ===========================================================================
 # Capability declarations
 # ===========================================================================
 
