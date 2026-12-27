@@ -42,6 +42,9 @@ Limitations (v0.1)
 - ``refit`` retrains the neural network on the new history. This is
   significantly slower than the StatsForecast / MLForecast equivalents; for
   online-style usage, batch refits.
+- Cross-validation trains separate models from scratch, so ``nf`` is unchanged
+  by it. Pretrained weights are discarded there and in ``refit``: they cannot be
+  told apart from weights trained on the calibration windows.
 - ``predict`` dates ``history`` by locating it in the training panel -- as a
   prefix, a recent window, or an extension of it -- so both an expanding and a
   sliding ``predict_batch`` loop date each window correctly. A history that is
@@ -497,6 +500,34 @@ class NeuralForecastAdapter(
             time_col=self.time_col,
         )
 
+    def _untrained_nf(self) -> NeuralForecast:
+        """A separate NeuralForecast with ``nf``'s configuration and untrained models.
+
+        NeuralForecast's ``fit`` and ``cross_validation`` continue from the
+        current weights and train in place. Backtesting on ``nf`` itself would
+        therefore score windows its weights were already trained on, and leave
+        it holding a backtest fold's model.
+
+        ``use_init_models=True`` is not enough: ``NeuralForecast.load`` passes
+        the trained models as the initial ones, so resetting to them restores
+        the trained weights. Rebuilding from the recorded hyperparameters does
+        not depend on where ``nf`` came from, and reproduces the original
+        initialization because the constructor seeds from ``random_seed``.
+        Models that record no hyperparameters (the ``Auto*`` family) are reused
+        as configured: they build a new network on every fit.
+        """
+        models = [
+            type(model)(**model.hparams) if getattr(model, "hparams", None) else model
+            for model in self.nf.models_init
+        ]
+        # The constructor deep-copies the models, so nothing is shared with ``nf``.
+        return NeuralForecast(
+            models=models,
+            freq=self.nf.freq,
+            local_scaler_type=self.nf.local_scaler_type,
+            local_static_scaler_type=self.nf.local_static_scaler_type,
+        )
+
     # ------------------------------------------------------------------
     # ForecasterAdapter contract
     # ------------------------------------------------------------------
@@ -573,9 +604,10 @@ class NeuralForecastAdapter(
         If the new panel is longer than the previous one, the end timestamp
         shifts forward proportionally.
 
-        Note that NeuralForecast's ``fit`` retrains the neural networks from
-        scratch and may take significantly longer than the StatsForecast or
-        MLForecast equivalents. For online-style usage, batch the refits.
+        The neural networks are retrained from scratch, not from their current
+        weights, so the result depends on ``history`` alone. This may take
+        significantly longer than the StatsForecast or MLForecast equivalents;
+        for online-style usage, batch the refits.
 
         Not available when the model declares future exogenous features: a
         ``Series`` panel carries target values only, so there is nowhere for the
@@ -622,12 +654,19 @@ class NeuralForecastAdapter(
             freq=self.freq,
             like=self._train,
         )
-        self.nf.fit(
-            history_df.to_native(),
-            id_col=self.id_col,
-            time_col=self.time_col,
-            target_col=self.target_col,
-        )
+        trained_models = self.nf.models
+        self.nf.models = self._untrained_nf().models
+        try:
+            self.nf.fit(
+                history_df.to_native(),
+                id_col=self.id_col,
+                time_col=self.time_col,
+                target_col=self.target_col,
+            )
+        except BaseException:
+            # Otherwise a failed fit leaves untrained models that still predict.
+            self.nf.models = trained_models
+            raise
         self.train_df = history_df.to_native()
         self._train_panel = _nx.df_to_ragged_panel(
             history_df,
@@ -653,6 +692,9 @@ class NeuralForecastAdapter(
         """
         Run rolling-origin cross-validation.
 
+        The backtest trains separate models from scratch, so no window is
+        scored by weights that have seen it, and ``nf`` is left unchanged.
+
         Parameters
         ----------
         n_windows : int
@@ -677,7 +719,7 @@ class NeuralForecastAdapter(
             raise ValueError(f"step_size must be >= 1, got {step_size}")
 
         cv_df = nw.from_native(
-            self.nf.cross_validation(
+            self._untrained_nf().cross_validation(
                 df=self.train_df,
                 n_windows=n_windows,
                 step_size=step_size,
@@ -790,6 +832,9 @@ class NeuralForecastAdapter(
         """
         Run rolling-origin cross-validation producing quantile forecasts.
 
+        As in :meth:`cross_validate`, the backtest trains separate models from
+        scratch and leaves ``nf`` unchanged.
+
         Parameters
         ----------
         n_windows : int
@@ -828,7 +873,7 @@ class NeuralForecastAdapter(
         levels = _nx.quantiles_to_levels(q_arr)
 
         cv_df = nw.from_native(
-            self.nf.cross_validation(
+            self._untrained_nf().cross_validation(
                 df=self.train_df,
                 n_windows=n_windows,
                 step_size=step_size,
