@@ -23,6 +23,31 @@ from .base import ConformalMethod
 from .transfer import SupportsTransfer, scales_from_truths
 
 
+def _pool_normalized(
+    scores: NDArray[np.floating],
+    weights: NDArray[np.floating],
+    source_scales: NDArray[np.floating],
+) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
+    """
+    Scale-normalize the scores and pool them, with their weights, across series.
+
+    Parameters
+    ----------
+    scores, weights : NDArray, shape (n_series, n_windows, horizon)
+    source_scales : NDArray, shape (n_series,)
+
+    Returns
+    -------
+    pooled_scores, pooled_weights : NDArray, shape (1, n_series * n_windows, horizon)
+        The scores in normalized units, same float dtype as ``scores``.
+    """
+    # source_scales is float64; cast back so float32 scores are not upcast.
+    norm = (scores / source_scales[:, np.newaxis, np.newaxis]).astype(scores.dtype, copy=False)
+    n_series, n_windows, horizon = norm.shape
+    pooled_shape = (1, n_series * n_windows, horizon)
+    return norm.reshape(pooled_shape), weights.reshape(pooled_shape)
+
+
 def _weighted_quantiles(
     scores: NDArray[np.floating],
     weights: NDArray[np.floating],
@@ -78,11 +103,7 @@ def _weighted_quantiles(
         )
     if pooling == "global":
         assert source_scales is not None  # pooling="global" requires a scale_estimator
-        # source_scales is float64; cast back so float32 scores are not upcast.
-        norm = (scores / source_scales[:, np.newaxis, np.newaxis]).astype(scores.dtype, copy=False)
-        n_series, n_windows, horizon = norm.shape
-        pooled = norm.reshape(1, n_series * n_windows, horizon)
-        pooled_w = weights.reshape(1, n_series * n_windows, horizon)
+        pooled, pooled_w = _pool_normalized(scores, weights, source_scales)
         base_quantile = weighted_quantile_from_weights(pooled, alpha, pooled_w)
     else:
         base_quantile = weighted_quantile_from_weights(scores, alpha, weights)
@@ -352,12 +373,12 @@ class WeightedSplitForecaster(SupportsTransfer):
         """
         Apply the weighted quantile to new predictions.
 
-        Under ``pooling="per_series"``, when the weighting function is adapted
-        and ``X`` is supplied, the normalization includes each test point's own
-        weight, per Tibshirani et al. (2019). Otherwise — including every
-        ``pooling="global"`` call, where the quantile is pooled across the
-        series axis and so has no per-series score panel to reweight — the
-        fitted per-cell quantile is applied directly.
+        When the weighting function is adapted and ``X`` is supplied, the
+        normalization includes each test point's own weight, per Tibshirani et
+        al. (2019). Under ``pooling="global"`` that quantile is taken over the
+        pooled scale-normalized scores, once per test point, and then returned
+        to the target series' units. Otherwise the fitted per-cell quantile,
+        whose normalization takes the test weight as 1, is applied directly.
 
         Parameters
         ----------
@@ -388,25 +409,6 @@ class WeightedSplitForecaster(SupportsTransfer):
                 "target panel with a different series count."
             )
 
-        if self.weighting_.is_adapted_ and X is not None and pooling == "per_series":
-            tw = self.weighting_.test_weights(X)
-            if tw.shape[1] != preds.shape[1]:
-                raise ValueError(
-                    f"X yielded {tw.shape[1]} test weights per series but predictions "
-                    f"carry {preds.shape[1]} samples. X must be aligned with the "
-                    "predictions it reweights, shape "
-                    "(n_series, n_samples, horizon, n_features)."
-                )
-            q = weighted_quantile_per_test_point(
-                self.scores_, self.method_.alpha, self.weighting_.calibration_weights(), tw
-            )
-            if self.scale_ratio_ is not None:
-                # scale_ratio_ is float64; cast back so float32 scores are not upcast.
-                q = (q * self.scale_ratio_[:, np.newaxis, np.newaxis]).astype(q.dtype, copy=False)
-            lower = preds - q
-            upper = preds + q
-            return np.stack([lower, upper], axis=-1)
-
         q_cells = self.score_quantile_
         if pooling == "global" and q_cells.shape[0] == 1:
             # Not dead code: a single-series source fitted under global pooling and
@@ -420,5 +422,31 @@ class WeightedSplitForecaster(SupportsTransfer):
                 f"n_series {q_cells.shape[0]}. Under pooling='global' the quantile is "
                 "widened to a target panel by adapt(target_series=...)."
             )
+
+        if self.weighting_.is_adapted_ and X is not None:
+            tw = self.weighting_.test_weights(X)
+            if tw.shape != preds.shape:
+                raise ValueError(
+                    f"X yielded test weights of shape {tw.shape} but predictions have "
+                    f"shape {preds.shape}. X must be aligned with the predictions it "
+                    "reweights, shape (n_series, n_samples, horizon, n_features)."
+                )
+            scores, weights = self.scores_, self.weighting_.calibration_weights()
+            if pooling == "global":
+                assert self.source_scales_ is not None  # global pooling requires them
+                # One pooled calibration row serves every target series, so their
+                # test points share its sample axis.
+                scores, weights = _pool_normalized(scores, weights, self.source_scales_)
+                tw = tw.reshape(1, -1, horizon)
+            q = weighted_quantile_per_test_point(scores, self.method_.alpha, weights, tw)
+            # Back to one row per target series; a no-op under per-series pooling.
+            q = q.reshape(preds.shape)
+            if self.scale_ratio_ is not None:
+                # scale_ratio_ is float64; cast back so float32 scores are not upcast.
+                q = (q * self.scale_ratio_[:, np.newaxis, np.newaxis]).astype(q.dtype, copy=False)
+            lower = preds - q
+            upper = preds + q
+            return np.stack([lower, upper], axis=-1)
+
         result: Interval = self.score_fn_.invert(preds, q_cells)
         return result

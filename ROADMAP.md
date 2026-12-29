@@ -115,12 +115,6 @@ where a limit is deliberate rather than accidental, it says so.
   was deliberately out of scope; the isinstance check is a stand-in, and it
   wrongly rejects a legitimate symmetric score that does not subclass
   `AbsoluteResidual`.
-- **`pooling="global"` and per-test-point weights do not combine.** The
-  Tibshirani normalization that puts `w(x_test)` in the denominator runs only
-  under `pooling="per_series"`; under `pooling="global"` the weights shape the
-  pooled calibration quantile but the test point's own weight is ignored. So
-  weighting-with-test-point-normalization and serving a target panel of a
-  different series count are individually available and not jointly.
 - **`SupportsBootstrap` is exported but dead.** No adapter implements
   `bootstrap_predict`, no method requires it, and the only test references assert
   that adapters *do not* implement it. Its docstring points at EnbPI, which is
@@ -206,8 +200,11 @@ where a limit is deliberate rather than accidental, it says so.
 - **`weighted_quantile_per_test_point` materializes an
   `(n_series, n_windows, n_samples, horizon)` boolean array.** At 100 series,
   500 calibration windows, 500 test samples and horizon 24 that is roughly
-  600 MB in one allocation. A scaling limit rather than a correctness issue,
-  and the fix is chunking over the sample axis.
+  600 MB in one allocation. Under `pooling="global"` the one pooled row holds
+  every source window and serves every target series' test points, so the
+  array is `(n_source_series * n_windows, n_target_series * n_samples, horizon)`
+  -- larger by the target series count. A scaling limit rather than a
+  correctness issue, and the fix is chunking over the sample axis.
 - **The method-level coverage tolerance is wider than it looks.** SPCI's own
   contract test allows 0.08 around the target, and on i.i.d. data SPCI
   genuinely sits 3–5 points under nominal. That is inherent to an asymptotic
