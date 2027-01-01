@@ -242,5 +242,9 @@ class PrecomputedWeights(WeightFunction):
 
     def test_weights(self, X: Exog | None) -> NDArray[np.floating]:
         n_series, _, horizon = self._require_source()
-        n_samples = 1 if X is None else int(np.asarray(X).shape[1])
-        return np.ones((n_series, n_samples, horizon), dtype=np.float64)
+        if X is None:
+            return np.ones((n_series, 1, horizon), dtype=np.float64)
+        # One row per series of X: under pooling="global" the target panel need
+        # not have the source panel's series count.
+        n_target, n_samples = np.asarray(X).shape[:2]
+        return np.ones((n_target, n_samples, horizon), dtype=np.float64)

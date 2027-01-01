@@ -241,7 +241,7 @@ def test_mismatched_x_sample_axis_raises():
     p, t, X = _shifted_panel(200, seed=12, loc=0.0)
     f = WeightedSplit(alpha=0.1).fit(p, t, X=X)
     f = f.adapt(weighting=PrecomputedWeights(weights=np.ones_like(t)))
-    with pytest.raises(ValueError, match="test weights per series"):
+    with pytest.raises(ValueError, match="X yielded test weights of shape"):
         f.interval(p[:, :1], X=X)  # 1 prediction sample, 200 rows of X
 
 
@@ -386,6 +386,138 @@ def test_global_pooling_preserves_float32():
     assert m.base_quantile_.dtype == np.float32
     assert m.score_quantile_.dtype == np.float32
     assert m.interval(p[:, :2]).dtype == np.float32
+
+
+class _KnownRatio:
+    """A classifier whose odds are a known density ratio of the first feature,
+    times ``scale``, so ``DensityRatio`` serves oracle weights."""
+
+    def __init__(self, ratio, scale=1.0):
+        self.ratio = ratio
+        self.scale = scale
+
+    def fit(self, X, y):
+        return self
+
+    def predict_proba(self, X):
+        w = self.scale * self.ratio(X[:, 0])
+        return np.column_stack([1.0 / (1.0 + w), w / (1.0 + w)])
+
+
+def _oracle(ratio, scale=1.0):
+    return DensityRatio(
+        estimator=_KnownRatio(ratio, scale), cv=0, clip_quantile=None, standardize=False
+    )
+
+
+def _pooled_shift_case(weight_scale=1.0):
+    """Three source series of different scales, the first ragged, pooled and
+    adapted to five target series under an N(0,1) -> N(1,1) feature shift."""
+    rng = np.random.default_rng(19)
+    X = rng.normal(size=(3, 30, 2, 1))
+    scales = np.array([1.0, 5.0, 25.0])[:, np.newaxis, np.newaxis]
+    t = scales * rng.normal(size=(3, 30, 2)) * (1.0 + np.abs(X[..., 0]))
+    t[0, :6] = np.nan
+    X[0, :6] = np.nan
+    f = WeightedSplit(alpha=0.1, pooling="global", scale_estimator="mad").fit(
+        np.zeros_like(t), t, X=X
+    )
+    test_X = rng.normal(loc=1.0, size=(5, 4, 2, 1))
+    test_X[:, -1] = 4.0  # far outside the source: outweighs the calibration mass
+    steps = rng.normal(size=(5, 300)) * np.array([1.0, 2.0, 4.0, 8.0, 16.0])[:, np.newaxis]
+    m = f.adapt(
+        weighting=_oracle(lambda x: np.exp(x - 0.5), weight_scale),
+        target_X=test_X,
+        target_series=np.cumsum(steps, axis=1),
+    )
+    return m, test_X
+
+
+def test_global_pooling_normalizes_by_each_test_points_own_weight():
+    """Tibshirani et al. (2019), eq. 7, written out per test point on the pooled
+    scale-normalized scores: calibration point i carries mass
+    w_i / (sum(w) + w(x_test)) and the remainder sits at +inf."""
+    m, test_X = _pooled_shift_case()
+    alpha = m.method_.alpha
+    norm = m.scores_ / m.source_scales_[:, np.newaxis, np.newaxis]
+    w = m.weighting_.calibration_weights()
+    tw = m.weighting_.test_weights(test_X)
+    expected = np.empty(tw.shape)
+    for k, j, h in np.ndindex(*tw.shape):
+        keep = ~np.isnan(norm[:, :, h])
+        order = np.argsort(norm[:, :, h][keep])
+        s, p = norm[:, :, h][keep][order], w[:, :, h][keep][order]
+        reached = np.cumsum(p) / (p.sum() + tw[k, j, h]) >= 1.0 - alpha
+        q = s[np.argmax(reached)] if reached.any() else np.inf
+        expected[k, j, h] = q * m.target_scales_[k]
+
+    iv = m.interval(np.zeros(tw.shape), X=test_X)
+    unbounded = np.isinf(expected)
+    assert unbounded[:, -1].all() and not unbounded.all()
+    np.testing.assert_allclose(iv[..., 1][~unbounded], expected[~unbounded], rtol=1e-12)
+    assert (iv[..., 1][unbounded] >= 1e299).all()
+    np.testing.assert_array_equal(iv[..., 0], -iv[..., 1])
+
+
+def test_global_pooling_interval_is_invariant_to_rescaling_the_weights():
+    """A density ratio is only known up to a constant -- a classifier's odds
+    carry the target-to-source row-count ratio -- and eq. 7 cancels it, because
+    the test point's weight is on the same scale as the calibration weights."""
+    m, test_X = _pooled_shift_case()
+    rescaled, _ = _pooled_shift_case(weight_scale=7.0)
+    preds = np.zeros(test_X.shape[:3])
+    np.testing.assert_allclose(
+        rescaled.interval(preds, X=test_X), m.interval(preds, X=test_X), rtol=1e-12
+    )
+
+
+def test_global_pooling_holds_coverage_under_covariate_shift():
+    """Four series of different scales pooled into 60 calibration points. A 0/1
+    regime feature that quadruples the noise is on for 20% of the source steps
+    and 80% of the target steps, so the density ratio is 4 or 1/4 and the
+    effective sample size stays above ceil(1 / alpha) for every draw. Each
+    horizon step is an independent replication. Fixing the test weight at 1
+    loses the guarantee (0.888 against 0.90); eq. 7 holds it (0.930)."""
+    rng = np.random.default_rng(20)
+    n_series, n_windows, n_samples, reps, alpha = 4, 15, 25, 2000, 0.1
+    scales = np.array([1.0, 3.0, 10.0, 30.0])[:, np.newaxis, np.newaxis]
+
+    def draw(n, regime_rate):
+        x = (rng.uniform(size=(n_series, n, reps)) < regime_rate).astype(np.float64)
+        return x[..., np.newaxis], scales * rng.normal(size=x.shape) * (1.0 + 3.0 * x)
+
+    cal_X, cal_t = draw(n_windows, 0.2)
+    test_X, test_t = draw(n_samples, 0.8)
+    m = (
+        WeightedSplit(alpha=alpha, pooling="global", scale_estimator="mad")
+        .fit(np.zeros_like(cal_t), cal_t, X=cal_X)
+        .adapt(weighting=_oracle(lambda x: np.where(x == 1.0, 4.0, 0.25)), target_X=test_X)
+    )
+
+    def coverage(iv):
+        return float(((test_t >= iv[..., 0]) & (test_t <= iv[..., 1])).mean())
+
+    preds = np.zeros_like(test_t)
+    # Negative control: without X there is no w(x_test), so it is taken as 1.
+    assert coverage(m.interval(preds)) < 0.895
+    assert coverage(m.interval(preds, X=test_X)) >= 1.0 - alpha
+
+
+def test_global_pooling_serves_a_wider_panel_with_precomputed_weights():
+    """PrecomputedWeights has no model to evaluate w(x_test) from, so every
+    test weight is 1 and passing X must change nothing -- on a target panel of
+    any width."""
+    p, t = _proportional_panel()
+    rng = np.random.default_rng(104)
+    f = WeightedSplit(alpha=0.1, pooling="global", scale_estimator="mad").fit(p, t)
+    m = f.adapt(
+        weighting=PrecomputedWeights(weights=rng.uniform(0.5, 2.0, size=t.shape)),
+        target_series=np.cumsum(rng.normal(size=(5, 300)), axis=1),
+    )
+    preds = np.zeros((5, 3, 2))
+    np.testing.assert_allclose(
+        m.interval(preds, X=rng.normal(size=(5, 3, 2, 1))), m.interval(preds), rtol=1e-12
+    )
 
 
 def test_nan_masking_equals_dense():

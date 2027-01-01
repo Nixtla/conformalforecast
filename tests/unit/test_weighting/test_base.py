@@ -45,6 +45,14 @@ def test_precomputed_weights_returned_verbatim():
     assert w.is_adapted_ is True
 
 
+def test_precomputed_test_weights_are_ones_shaped_by_the_supplied_exog():
+    w = PrecomputedWeights(weights=np.full((2, 5, 3), 0.5))
+    w.fit_source(None, (2, 5, 3))
+    np.testing.assert_array_equal(w.test_weights(None), np.ones((2, 1, 3)))
+    # Under pooling="global" the target panel can be wider than the source.
+    np.testing.assert_array_equal(w.test_weights(np.zeros((4, 7, 3, 1))), np.ones((4, 7, 3)))
+
+
 def test_precomputed_weights_reject_shape_mismatch():
     w = PrecomputedWeights(weights=np.ones((2, 5, 3)))
     with pytest.raises(ValueError, match="shape"):
